@@ -1,6 +1,6 @@
 # British and Running Collection
 
-Two independent Instagram saved-collection mappings, adapted from YouTubers Auto-Saver and WTJ collections. Both use the same account and secret names.
+Two independent  saved-collection mappings, adapted from YouTubers Auto-Saver and WTJ collections. Both use the same account and secret names.
 
 ## British (12 creators)
 
