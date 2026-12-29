@@ -28,6 +28,9 @@ COLLECTIONS = {
             "dailydoseof.rose",
             "amira_rajab",
             "eatlizabeth",
+            "megsquats",
+            "worth.fit",
+            "sophiegraceholmes",
         ],
     },
 }

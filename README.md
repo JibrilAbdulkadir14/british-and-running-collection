@@ -10,7 +10,7 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@marymccarths](https://www.instagram.com/marymccarths/)
 - [@leahballlifts](https://www.instagram.com/leahballlifts/)
 
-## Running Influencers (11 creators)
+## Running Influencers (14 creators)
 
 - [@happywithmeg](https://www.instagram.com/happywithmeg/)
 - [@savannahsachdev](https://www.instagram.com/savannahsachdev/)
@@ -23,6 +23,9 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@dailydoseof.rose](https://www.instagram.com/dailydoseof.rose/)
 - [@amira_rajab](https://www.instagram.com/amira_rajab/)
 - [@eatlizabeth](https://www.instagram.com/eatlizabeth/)
+- [@megsquats](https://www.instagram.com/megsquats/)
+- [@worth.fit](https://www.instagram.com/worth.fit/)
+- [@sophiegraceholmes](https://www.instagram.com/sophiegraceholmes/)
 
 @leahballlifts is intentionally in both collections.
 
