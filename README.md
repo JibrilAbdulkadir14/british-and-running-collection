@@ -69,7 +69,7 @@ To verify sign-in without modifying anything, run **Actions → Test collection 
 
 In **Actions → British and Running collection sync → Run workflow**, choose `british` or `running`. Keep `apply=false` for a read-only preview, or set `apply=true` for a live sync.
 
-Scheduled runs stay disabled until the repository Actions variable `COLLECTION_SYNC_ENABLED` is set to `true` (`setup_ig_session.py` enables this automatically). Scheduled runs execute twice daily at **11:11 AM and 11:11 PM Calgary time** (`America/Edmonton`), staggered 4 hours apart from `youtubers-auto-saver` (3:11 AM / 3:11 PM) and `wtj-collections` (7:11 AM / 7:11 PM). The optional repository variable `IG_COOLDOWN_UNTIL` pauses runs until the given UTC timestamp.
+Scheduled runs are controlled by the repository Actions variable `COLLECTION_SYNC_ENABLED` (`true` = active). Scheduled runs execute daily at **11:30 PM Calgary time** (`America/Edmonton`), staggered clear of `youtubers-auto-saver` (3:11 AM / 3:11 PM) and `wtj-collections` (7:11 AM / 7:11 PM). The repository variable `IG_COOLDOWN_UNTIL` pauses runs until the given UTC timestamp.
 
 ## Offline tests
 

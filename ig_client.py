@@ -488,6 +488,8 @@ def login():
                 ) from None
         else:
             cleaned = urllib.parse.unquote(session.strip().strip('"').strip("'"))
+            if cleaned.lower().startswith("sessionid="):
+                cleaned = urllib.parse.unquote(cleaned.split("=", 1)[1].strip().strip('"').strip("'"))
             if len(cleaned) <= 30 or not cleaned[0].isdigit() or any(c.isspace() for c in cleaned):
                 raise SafetyStop("IG_SESSION must be a settings JSON object or a valid session ID.")
             _pin_device_uuids(cl, expected)

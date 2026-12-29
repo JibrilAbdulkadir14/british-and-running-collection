@@ -33,9 +33,9 @@ on:
         description: Ignore active IG_COOLDOWN_UNTIL or shared 429 cooldown
         default: false
   schedule:
-    # Twice daily at 11:11 AM and 11:11 PM Calgary time (America/Edmonton),
-    # staggered 4 hours away from youtubers-auto-saver (3:11/15:11) and wtj-collections (7:11/19:11).
-    - cron: '11 11,23 * * *'
+    # Daily at 11:30 PM Calgary time (America/Edmonton), staggered clear of
+    # youtubers-auto-saver (3:11 AM / 3:11 PM) and wtj-collections (7:11 AM / 7:11 PM).
+    - cron: '30 23 * * *'
       timezone: America/Edmonton
 
 permissions:
@@ -109,9 +109,9 @@ jobs:
           rm -f .cache/rate_limit_cooldown.txt /tmp/run_output.log
           if [[ "$EVENT" == schedule ]]; then
             groups=(british running)
-            batch=20
+            batch=30
             scan_pages=35
-            scan_minutes=20
+            scan_minutes=25
           else
             case "$REQUESTED" in
               british|running) groups=("$REQUESTED") ;;
