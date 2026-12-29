@@ -44,7 +44,7 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - Scan all accessible historical feed posts, carousels and Reels for each selected group. Cache progress independently; then scan incrementally for new posts.
 - Deduplicate within each destination, including collaborative posts, and save oldest missing posts first across all creators (by publication time). Instagram places newly saved items at the top, so the normal display is newest-to-oldest.
 - Verify the logged-in account and exact destination ID before saving. No original collection media IDs or deletion scripts are copied.
-- Up to 60 additions per run, with resumable pacing and automatic six-hour cooldowns. Both collection jobs share a workflow concurrency lock and inspect the other group's cached cooldown. Existing YouTubers and WTJ repositories are not altered; their independent cooldowns are not automatically shared.
+- Up to 60 additions per manual run, or 30 per collection (60 total) per scheduled run, with resumable pacing and automatic six-hour cooldowns. Both collections share a workflow concurrency lock and inspect the other group's cached cooldown. Existing YouTubers and WTJ repositories are not altered; their independent cooldowns are not automatically shared.
 - Existing saved items are not removed or forcibly reordered; inaccessible/deleted posts cannot be saved.
 
 ## Setup and manual runs
@@ -53,7 +53,7 @@ No live run or push-triggered workflow is enabled on setup. Add the same approve
 
 In **Actions → British and Running collection sync → Run workflow**, choose `british` or `running`. Keep `apply=false` for a read-only preview, or set `apply=true` for a live sync. Select the batch limit and optionally rescan the collection. A manual run preflights the tests before accessing Instagram.
 
-Scheduled live jobs stay disabled until the repository Actions variable `COLLECTION_SYNC_ENABLED` is explicitly set to `true`. Proposed Calgary time schedules: British at 12:11 AM / 12:11 PM; Running at 6:11 AM / 6:11 PM. This staggers the four runs with YouTubers and WTJ, though delays in other repositories could still overlap. The optional variable `IG_COOLDOWN_UNTIL` defers both collections.
+Scheduled live jobs stay disabled until the repository Actions variable `COLLECTION_SYNC_ENABLED` is explicitly set to `true`. Once enabled, the scheduled workflow starts daily at 11:30 PM Calgary time and processes British and Running sequentially. The proposed second daily start at 11:30 AM will be added only after boost runs are finished. Each scheduled collection has a 30-minute catalog scan checkpoint; long-running workflows in other repositories could still overlap. The optional variable `IG_COOLDOWN_UNTIL` defers both collections.
 
 ## Offline tests
 
@@ -61,3 +61,4 @@ Scheduled live jobs stay disabled until the repository Actions variable `COLLECT
 python -m unittest discover -s tests -v
 python -m unittest test_collection_groups -v
 ```
+
