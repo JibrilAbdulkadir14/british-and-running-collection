@@ -9,15 +9,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import COLLECTION_NAME, CREATORS, MAX_SAVES_PER_RUN, RATE_LIMIT_COOLDOWN_HOURS
+from config import COOLDOWN_MARKER_STEP, COLLECTION_NAME, CREATORS, MAX_SAVES_PER_RUN, RATE_LIMIT_COOLDOWN_HOURS
 from ig_client import (
-    InstagramCollectionSync,
+    CollectionSync,
     Post,
     RateLimitStop,
     SafetyStop,
     ScanBudgetReached,
     SyncCache,
     account_sha256,
+    check_cross_repo_cooldown,
     login,
     safe_exception,
     stable_device_uuids,
@@ -33,7 +34,7 @@ def dt(days: int) -> datetime:
     return T0 + timedelta(days=days)
 
 
-class FakeInstagrapiClient:
+class FakeClientLib:
     instances = []
     account = TEST_ACCOUNT
 
@@ -42,7 +43,7 @@ class FakeInstagrapiClient:
         self.settings = {}
         self.retry_statuses = None
         self.two_factor_code_handler = None
-        FakeInstagrapiClient.instances.append(self)
+        FakeClientLib.instances.append(self)
 
     def set_settings(self, settings):
         self.calls.append(("settings", settings))
@@ -51,12 +52,13 @@ class FakeInstagrapiClient:
         self.retry_statuses = list(session_retry_statuses or [])
 
     def login_by_sessionid(self, sessionid):
-        # Record snapshot of settings['uuids'] AT the time login_by_sessionid is called
-        # because real instagrapi calls self.init() inside login_by_sessionid().
         self.calls.append(("sessionid", sessionid, dict(self.settings.get("uuids") or {})))
 
     def login(self, username, password):
         self.calls.append(("login", username, password))
+
+    def login_legacy(self, username, password):
+        self.calls.append(("login_legacy", username, password))
 
     def account_info(self):
         return types.SimpleNamespace(username=self.account)
@@ -85,7 +87,7 @@ class BritishSyncTests(unittest.TestCase):
 
     def test_collection_id_guard_rejects_wrong_same_name(self):
         import hashlib
-        sync = InstagramCollectionSync(object())
+        sync = CollectionSync(object())
         wrong = {"collection_name": "British", "collection_id": "111"}
         correct = {"collection_name": "british", "collection_id": "222"}
         expected = hashlib.sha256(b"222").hexdigest()
@@ -173,7 +175,7 @@ class BritishSyncTests(unittest.TestCase):
                 key = (endpoint, None if endpoint.startswith("users/") else cursor)
                 return routes[key]
 
-        sync = InstagramCollectionSync(DummyAPI(), sleep_fn=lambda _s: None)
+        sync = CollectionSync(DummyAPI(), sleep_fn=lambda _s: None)
         posts = sync.user_posts_and_reels("alexandrabrown__")
         self.assertEqual(sorted(p.pk for p in posts), ["101", "102", "103"])
 
@@ -191,21 +193,21 @@ class BritishSyncTests(unittest.TestCase):
                     "more_available": True,
                 }
 
-        sync = InstagramCollectionSync(BrokenAPI(), sleep_fn=lambda _s: None)
+        sync = CollectionSync(BrokenAPI(), sleep_fn=lambda _s: None)
         with self.assertRaises(SafetyStop):
             sync.user_posts_and_reels("alexandrabrown__")
 
     def test_session_json_and_urlencoded_sessionid_pin_uuids_and_disable_429_retries(self):
-        FakeInstagrapiClient.instances = []
-        FakeInstagrapiClient.account = TEST_ACCOUNT
+        FakeClientLib.instances = []
+        FakeClientLib.account = TEST_ACCOUNT
         pkg = types.ModuleType("instagrapi")
-        pkg.Client = FakeInstagrapiClient
+        pkg.Client = FakeClientLib
         with patch("ig_client.EXPECTED_ACCOUNT_SHA256", account_sha256(TEST_ACCOUNT)), patch.dict(
             sys.modules, {"instagrapi": pkg}
         ):
             with patch.dict(os.environ, {"IG_USERNAME": TEST_ACCOUNT, "IG_SESSION": json.dumps({"uuids": {}})}, clear=True):
                 cl1 = login()
-            self.assertEqual(FakeInstagrapiClient.instances[-1].calls, [("settings", {"uuids": {}, "tls_verify": True})])
+            self.assertEqual(FakeClientLib.instances[-1].calls, [("settings", {"uuids": {}, "tls_verify": True})])
             self.assertEqual(cl1.retry_statuses, [500, 502, 503, 504])
 
             encoded = "123456789%3A" + "a" * 35
@@ -213,7 +215,7 @@ class BritishSyncTests(unittest.TestCase):
                 cl2 = login()
             expected_uuids = stable_device_uuids(TEST_ACCOUNT)
             self.assertEqual(
-                FakeInstagrapiClient.instances[-1].calls,
+                FakeClientLib.instances[-1].calls,
                 [("sessionid", "123456789:" + "a" * 35, expected_uuids)],
             )
             self.assertEqual(cl2.delay_range, [])
@@ -237,7 +239,6 @@ class BritishSyncTests(unittest.TestCase):
             self.assertEqual(saved_raw["account_sha256"], account_sha256(TEST_ACCOUNT))
 
     def test_resumable_backfill_and_one_page_incremental_scan(self):
-        # 2 feed pages (with pinned posts + 6 older posts on page 1) + 1 reels page
         p1_items = [
             {"pk": str(200 - i), "media_type": 1, "taken_at": int(dt(200 - i).timestamp())}
             for i in range(10)
@@ -263,7 +264,6 @@ class BritishSyncTests(unittest.TestCase):
                     if cursor == "":
                         head = list(p1_items)
                         if self.include_new_post:
-                            # Pinned old post 195 at slot 0, brand new post 999 at slot 1, then known history
                             head = [
                                 p1_items[5],
                                 {"pk": "999", "media_type": 1, "taken_at": int(dt(250).timestamp())},
@@ -283,29 +283,26 @@ class BritishSyncTests(unittest.TestCase):
             cache_path = Path(tmp) / "cache.json"
             api = PagedAPI()
 
-            # Run 1: budget of 1 page -> reads feed page 1, saves cursor 'p2', stops cleanly
             cache1 = SyncCache(cache_path)
-            sync1 = InstagramCollectionSync(api, sleep_fn=lambda _s: None, cache=cache1, max_scan_pages=1)
+            sync1 = CollectionSync(api, sleep_fn=lambda _s: None, cache=cache1, max_scan_pages=1)
             with self.assertRaises(ScanBudgetReached):
                 sync1.user_posts_and_reels("alexandrabrown__")
             self.assertEqual(cache1.creator_entry("alexandrabrown__")["feed_cursor"], "p2")
             self.assertFalse(cache1.creator_entry("alexandrabrown__")["feed_complete"])
 
-            # Run 2: resumes directly from 'p2' (without re-fetching page 1 or usernameinfo!) + reels
             calls.clear()
             cache2 = SyncCache(cache_path)
-            sync2 = InstagramCollectionSync(api, sleep_fn=lambda _s: None, cache=cache2, max_scan_pages=10)
+            sync2 = CollectionSync(api, sleep_fn=lambda _s: None, cache=cache2, max_scan_pages=10)
             posts = sync2.user_posts_and_reels("alexandrabrown__")
             self.assertEqual(calls, [("feed/user/77/", "p2"), ("clips/user/", "")])
             self.assertEqual(len(posts), 16)
             self.assertTrue(cache2.creator_entry("alexandrabrown__")["feed_complete"])
             self.assertTrue(cache2.creator_entry("alexandrabrown__")["reels_complete"])
 
-            # Run 3: incremental steady-state scan catches new post 999 in just 1 feed page + 1 reels page!
             api.include_new_post = True
             calls.clear()
             cache3 = SyncCache(cache_path)
-            sync3 = InstagramCollectionSync(api, sleep_fn=lambda _s: None, cache=cache3)
+            sync3 = CollectionSync(api, sleep_fn=lambda _s: None, cache=cache3)
             posts3 = sync3.user_posts_and_reels("alexandrabrown__")
             self.assertEqual(calls, [("feed/user/77/", ""), ("clips/user/", "")])
             self.assertIn("999", {p.pk for p in posts3})
@@ -339,7 +336,6 @@ class BritishSyncTests(unittest.TestCase):
                         "more_available": False,
                     }
                 if self.mode == "head_added":
-                    # New post 40 added at top, anchored on 30 -> only page 1 needed!
                     return {
                         "status": "ok",
                         "items": [
@@ -350,7 +346,6 @@ class BritishSyncTests(unittest.TestCase):
                         "more_available": True,
                     }
                 if self.mode == "unsaved_deep":
-                    # Post 10 was unsaved on page 2, so reported_count=3 disagrees with merged=4 -> triggers full rescan
                     if cursor == "":
                         return {
                             "status": "ok",
@@ -373,53 +368,95 @@ class BritishSyncTests(unittest.TestCase):
             cache_path = Path(tmp) / "cache.json"
             api = ColAPI()
             cache = SyncCache(cache_path)
-            sync = InstagramCollectionSync(api, sleep_fn=lambda _s: None, cache=cache)
+            sync = CollectionSync(api, sleep_fn=lambda _s: None, cache=cache)
 
             initial = sync.collection_posts("555", "British", reported_count=3)
             self.assertEqual([p.pk for p in initial], ["30", "20", "10"])
             self.assertEqual(len(calls), 2)
 
-            # Incremental: reads ONLY page 1 when reported_count == 4
             calls.clear()
             api.mode = "head_added"
             updated = sync.collection_posts("555", "British", reported_count=4)
             self.assertEqual([p.pk for p in updated], ["40", "30", "20", "10"])
             self.assertEqual(calls, [("feed/collection/555/", "")])
 
-            # Deep unsave: reported_count drops to 3 -> detects mismatch and rescans full collection
             calls.clear()
             api.mode = "unsaved_deep"
             reconciled = sync.collection_posts("555", "British", reported_count=3)
             self.assertEqual([p.pk for p in reconciled], ["40", "30", "20"])
 
-    def test_cooldown_skips_login_and_429_sets_automatic_6h_cooldown(self):
-        self.assertEqual(RATE_LIMIT_COOLDOWN_HOURS, 6)
+    def test_cooldown_skips_login_and_429_sets_shared_12h_cooldown(self):
+        self.assertEqual(RATE_LIMIT_COOLDOWN_HOURS, 12)
         with tempfile.TemporaryDirectory() as tmp:
             cache_path = str(Path(tmp) / "cache.json")
+            other_path = str(Path(tmp) / "other.json")
             future = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()
             with patch.dict(os.environ, {"IG_COOLDOWN_UNTIL": future}, clear=False):
-                with patch("main.login", side_effect=AssertionError("Should not log in during cooldown")):
+                with patch("main.login", side_effect=AssertionError("Should not sign in during cooldown")):
                     run(["--dry-run", "--cache-file", cache_path])
 
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("IG_COOLDOWN_UNTIL", None)
                 with patch("main.login", side_effect=RateLimitStop("HTTP 429")):
                     with self.assertRaises(RateLimitStop):
-                        run(["--dry-run", "--cache-file", cache_path, "--ignore-cooldown"])
+                        run(["--dry-run", "--cache-file", cache_path, "--other-cache-file", other_path, "--ignore-cooldown"])
 
             now = datetime.now(timezone.utc)
             saved_cache = SyncCache(cache_path)
             active = saved_cache.active_cooldown(now=now)
             self.assertIsNotNone(active)
             remaining_hours = (active - now).total_seconds() / 3600.0
-            self.assertGreater(remaining_hours, 5.9)
-            self.assertLessEqual(remaining_hours, 6.01)
+            self.assertGreater(remaining_hours, 11.9)
+            self.assertLessEqual(remaining_hours, 12.01)
 
-            # Even if an old cache file has an 18h cooldown_until, it is capped to 6h
-            saved_cache.data["cooldown_until"] = (now + timedelta(hours=18)).isoformat()
+            # Both group caches + marker file receive the exact same cooldown
+            other_active = SyncCache(other_path).active_cooldown(now=now)
+            self.assertIsNotNone(other_active)
+            self.assertTrue((Path(tmp) / "rate_limit_cooldown.txt").exists())
+
+            saved_cache.data["cooldown_until"] = (now + timedelta(hours=24)).isoformat()
             saved_cache.save()
             capped = SyncCache(cache_path).active_cooldown(now=now)
-            self.assertAlmostEqual((capped - now).total_seconds(), 6 * 3600, delta=2.0)
+            self.assertAlmostEqual((capped - now).total_seconds(), 12 * 3600, delta=2.0)
+
+    def test_cross_repo_cooldown_detects_sibling_429_and_active_runs(self):
+        now = datetime(2026, 12, 29, 12, 0, 0, tzinfo=timezone.utc)
+        hit_at = "2026-12-29T10:50:30Z"
+
+        def fake_fetch(url, _token=""):
+            if "youtubers-auto-saver/actions/runs?" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 101,
+                            "name": "Auto-save YouTubers posts",
+                            "event": "schedule",
+                            "status": "completed",
+                            "updated_at": hit_at,
+                            "run_started_at": "2026-12-29T10:40:00Z",
+                        }
+                    ]
+                }
+            if "youtubers-auto-saver/actions/runs/101/jobs" in url:
+                return {
+                    "jobs": [
+                        {
+                            "completed_at": hit_at,
+                            "steps": [
+                                {"name": COOLDOWN_MARKER_STEP, "conclusion": "success", "completed_at": hit_at}
+                            ],
+                        }
+                    ]
+                }
+            return {"workflow_runs": []}
+
+        until, reason = check_cross_repo_cooldown(
+            current_repo="JibrilAbdulkadir14/british-and-running-collection",
+            now=now,
+            fetch_json=fake_fetch,
+        )
+        self.assertEqual(until, datetime(2026, 12, 29, 22, 50, 30, tzinfo=timezone.utc))
+        self.assertIn("youtubers-auto-saver", reason)
 
     def test_incomplete_creators_are_scanned_before_completed_creators(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -446,8 +483,8 @@ class BritishSyncTests(unittest.TestCase):
                 def collection_posts(self, *_a, **_kw):
                     return [Post("1", dt(1), "alexandrabrown__")]
 
-            with patch("main.login", return_value=object()), patch("main.InstagramCollectionSync", FakeSync):
-                run(["--dry-run", "--cache-file", cache_path])
+            with patch("main.login", return_value=object()), patch("main.CollectionSync", FakeSync):
+                run(["--dry-run", "--cache-file", cache_path, "--ignore-cooldown"])
 
             self.assertEqual(scanned_order[-1], "alexandrabrown__")
             self.assertEqual(scanned_order[:-1], [u for u in CREATORS if u != "alexandrabrown__"])
@@ -489,11 +526,11 @@ class BritishSyncTests(unittest.TestCase):
             cache.save()
 
             api = LegacyAPI()
-            sync = InstagramCollectionSync(api, sleep_fn=lambda _s: None, cache=cache)
+            sync = CollectionSync(api, sleep_fn=lambda _s: None, cache=cache)
             pending = [
-                Post("125002310", dt(1), "alexandrabrown__"),  # dead invalid ID -> skipped & cached
-                Post("999999999", dt(2), "alexandrabrown__"),  # legacy ID -> saved via compound 999999999_77
-                Post("3000000000000000000", dt(3), "alexandrabrown__"),  # modern ID -> saved normally
+                Post("125002310", dt(1), "alexandrabrown__"),
+                Post("999999999", dt(2), "alexandrabrown__"),
+                Post("3000000000000000000", dt(3), "alexandrabrown__"),
             ]
             added = apply_batch(pending, [], lambda p: sync.save_to_collection("555", p), limit=2)
             self.assertEqual(added, 2)
@@ -519,7 +556,6 @@ class BritishSyncTests(unittest.TestCase):
             }
             c.save()
 
-            # 1) Legacy collection schema (without schema_version=2) invalidates ONLY collection on load
             raw = json.loads(cache_path.read_text(encoding="utf-8"))
             del raw["collection"]["schema_version"]
             cache_path.write_text(json.dumps(raw), encoding="utf-8")
@@ -530,7 +566,6 @@ class BritishSyncTests(unittest.TestCase):
             self.assertFalse(reloaded.data["collection"]["complete"])
             self.assertEqual(reloaded.data["collection"]["items"], [])
 
-            # 2) --rescan-collection resets ONLY collection while preserving creators & unsaveable
             reloaded.data["collection"].update(
                 {
                     "schema_version": 2,
@@ -552,13 +587,12 @@ class BritishSyncTests(unittest.TestCase):
                     return [Post("101", dt(1), username)] if username == "alexandrabrown__" else []
 
                 def collection_posts(self, *_a, **_kw):
-                    # Verify collection cache was cleared before collection_posts ran
                     assert not self.cache.data["collection"]["complete"]
                     assert self.cache.creator_entry("alexandrabrown__")["feed_complete"]
                     return []
 
-            with patch("main.login", return_value=object()), patch("main.InstagramCollectionSync", FakeSync):
-                run(["--dry-run", "--cache-file", str(cache_path), "--rescan-collection"])
+            with patch("main.login", return_value=object()), patch("main.CollectionSync", FakeSync):
+                run(["--dry-run", "--cache-file", str(cache_path), "--rescan-collection", "--ignore-cooldown"])
 
             after = SyncCache(cache_path)
             self.assertTrue(after.creator_entry("alexandrabrown__")["feed_complete"])
@@ -571,7 +605,7 @@ class BritishSyncTests(unittest.TestCase):
             c.creator_entry("alexandrabrown__")["posts"] = {"2": dt(20).isoformat()}
             c.creator_entry("marymccarths")["posts"] = {"1": dt(5).isoformat()}
             c.save()
-            with patch("main.login", side_effect=AssertionError("Must not touch Instagram")):
+            with patch("main.login", side_effect=AssertionError("Must not connect")):
                 run(["--cache-file", str(cache_path), "--cache-report"])
 
     def test_safe_exception_redacts_secrets(self):
@@ -581,4 +615,3 @@ class BritishSyncTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

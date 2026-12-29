@@ -1,5 +1,9 @@
 name: British and Running collection sync
+run-name: British and Running collection sync
+
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       collection:
@@ -15,7 +19,7 @@ on:
         type: choice
         description: Maximum additions
         options: ['1', '5', '10', '20', '30', '50', '60']
-        default: '60'
+        default: '30'
       rescan_collection:
         type: boolean
         description: Refresh collection snapshot (keeps creator catalogs)
@@ -24,21 +28,27 @@ on:
         type: boolean
         description: Rebuild selected group's catalog
         default: false
+      ignore_cooldown:
+        type: boolean
+        description: Ignore active IG_COOLDOWN_UNTIL or shared 429 cooldown
+        default: false
   schedule:
-    - cron: '30 23 * * *'
+    # Twice daily at 11:11 AM and 11:11 PM Calgary time (America/Edmonton),
+    # staggered 4 hours away from youtubers-auto-saver (3:11/15:11) and wtj-collections (7:11/19:11).
+    - cron: '11 11,23 * * *'
       timezone: America/Edmonton
 
 permissions:
   contents: read
+
 concurrency:
   group: collection-account-sync
   cancel-in-progress: false
 
 jobs:
-  sync:
-    if: ${{ github.event_name == 'workflow_dispatch' || vars.COLLECTION_SYNC_ENABLED == 'true' }}
+  offline-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -50,64 +60,148 @@ jobs:
         run: |
           python -m unittest discover -s tests -v
           python -m unittest test_collection_groups -v
+
+  sync:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.COLLECTION_SYNC_ENABLED == 'true') }}
+    needs: offline-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
       - name: Restore both collection caches
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: .cache/
           key: two-collection-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: two-collection-cache-v1-
+      - name: Record initial cache checksum
+        run: |
+          mkdir -p .cache
+          rm -f .cache/rate_limit_cooldown.txt
+          HASH="$(sha256sum .cache/*.json 2>/dev/null | sha256sum | awk '{print $1}' || true)"
+          echo "CACHE_BEFORE_HASH=$HASH" >> "$GITHUB_ENV"
       - run: python -m pip install -r requirements.txt
       - name: Sync collections sequentially
         id: sync
-        timeout-minutes: 135
+        timeout-minutes: 100
         env:
           IG_USERNAME: ${{ secrets.IG_USERNAME }}
           IG_PASSWORD: ${{ secrets.IG_PASSWORD }}
           IG_SESSION: ${{ secrets.IG_SESSION }}
           IG_COOLDOWN_UNTIL: ${{ vars.IG_COOLDOWN_UNTIL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_COOLDOWN_TOKEN: ${{ secrets.GH_COOLDOWN_TOKEN }}
           REQUESTED: ${{ inputs.collection }}
           EVENT: ${{ github.event_name }}
           APPLY: ${{ inputs.apply }}
           LIMIT: ${{ inputs.limit }}
           RESCAN: ${{ inputs.rescan_collection }}
           FULL_RESCAN: ${{ inputs.full_rescan }}
+          IGNORE_COOLDOWN: ${{ inputs.ignore_cooldown }}
         shell: bash
         run: |
           mkdir -p .cache
+          rm -f .cache/rate_limit_cooldown.txt /tmp/run_output.log
           if [[ "$EVENT" == schedule ]]; then
             groups=(british running)
-            batch=30
-            scan_minutes=30
+            batch=20
+            scan_pages=35
+            scan_minutes=20
           else
             case "$REQUESTED" in
               british|running) groups=("$REQUESTED") ;;
               *) exit 1 ;;
             esac
-            batch="${LIMIT:-60}"
-            scan_minutes=90
+            batch="${LIMIT:-30}"
+            scan_pages=65
+            scan_minutes=45
           fi
+
+          idx=0
           for group in "${groups[@]}"; do
+            if (( idx > 0 )); then
+              sleep 60
+            fi
+            idx=$((idx + 1))
             case "$group" in
               british) other=running ;;
               running) other=british ;;
               *) exit 1 ;;
             esac
             export IG_COLLECTION_GROUP="$group"
-            args=(--cache-file ".cache/$group.json" --other-cache-file ".cache/$other.json" --max-scan-minutes "$scan_minutes")
+            args=(
+              --cache-file ".cache/$group.json"
+              --other-cache-file ".cache/$other.json"
+              --max-scan-pages "$scan_pages"
+              --max-scan-minutes "$scan_minutes"
+            )
             [[ "$RESCAN" != true ]] || args+=(--rescan-collection)
             [[ "$FULL_RESCAN" != true ]] || args+=(--full-rescan)
+            [[ "$IGNORE_COOLDOWN" != true ]] || args+=(--ignore-cooldown)
             if [[ "$EVENT" == schedule || "$APPLY" == true ]]; then
               args+=(--apply --limit "$batch")
             else
               args+=(--dry-run)
             fi
-            # Bash exits on a failed sync, including rate-limit/safety stops.
-            python -u main.py "${args[@]}"
+
+            set +e
+            python -u main.py "${args[@]}" 2>&1 | tee -a /tmp/run_output.log
+            RC=${PIPESTATUS[0]}
+            set -e
+
+            if [[ -f .cache/rate_limit_cooldown.txt ]]; then
+              CD_UNTIL="$(cat .cache/rate_limit_cooldown.txt)"
+              echo "rate_limited=true" >> "$GITHUB_OUTPUT"
+              echo "cooldown_until=$CD_UNTIL" >> "$GITHUB_OUTPUT"
+              echo "::warning::HTTP 429 detected — paused immediately and activated shared 12h cooldown until $CD_UNTIL across all 3 repositories."
+              exit 0
+            fi
+            if [[ "$RC" -ne 0 ]]; then
+              exit "$RC"
+            fi
           done
+      - name: Record HTTP 429 cooldown marker
+        if: always() && steps.sync.outputs.rate_limited == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_COOLDOWN_TOKEN }}
+          COOLDOWN_UNTIL: ${{ steps.sync.outputs.cooldown_until }}
+        shell: bash
+        run: |
+          echo "Shared 12h HTTP 429 cooldown active until ${COOLDOWN_UNTIL}"
+          if [[ -n "${GH_TOKEN:-}" && -n "${COOLDOWN_UNTIL:-}" ]]; then
+            for repo in \
+              JibrilAbdulkadir14/youtubers-auto-saver \
+              JibrilAbdulkadir14/wtj-collections \
+              JibrilAbdulkadir14/british-and-running-collection; do
+              gh variable set IG_COOLDOWN_UNTIL --body "$COOLDOWN_UNTIL" -R "$repo" || true
+            done
+          fi
+      - name: Write step summary and detect cache updates
+        id: check_cache
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f /tmp/run_output.log && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### British and Running Collection Sync Summary"
+              echo '```text'
+              tail -n 40 /tmp/run_output.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          rm -f .cache/rate_limit_cooldown.txt
+          AFTER_HASH="$(sha256sum .cache/*.json 2>/dev/null | sha256sum | awk '{print $1}' || true)"
+          if [[ -n "$(ls -A .cache/*.json 2>/dev/null || true)" && "${CACHE_BEFORE_HASH:-}" != "$AFTER_HASH" ]]; then
+            echo "cache_dirty=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Save both collection caches
-        if: always() && steps.sync.outcome != 'skipped' && hashFiles('.cache/*.json') != ''
+        if: always() && steps.check_cache.outputs.cache_dirty == 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: .cache/
           key: two-collection-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}
-

@@ -1,6 +1,6 @@
 import os
 
-# Select exactly one collection per invocation; never combine creator catalogs.
+# Select one collection per invocation; creator catalogs stay separate per group.
 COLLECTIONS = {
     "british": {
         "name": "British",
@@ -43,37 +43,47 @@ COLLECTIONS = {
             "caitiejune_",
             "conagh_kat",
             "emilyannwillcox",
+            "holland.scattergood",
+            "mattchoi_6",
         ],
     },
 }
 COLLECTION_GROUP = os.environ.get("IG_COLLECTION_GROUP", "british")
 if COLLECTION_GROUP not in COLLECTIONS:
-    raise ValueError("Unknown IG_COLLECTION_GROUP; refusing to access Instagram.")
+    raise ValueError("Unknown IG_COLLECTION_GROUP; refusing to run.")
 selected = COLLECTIONS[COLLECTION_GROUP]
 CREATORS = selected["creators"]
 COLLECTION_NAME = selected["name"]
 EXPECTED_COLLECTION_SHA256 = selected["id_sha256"]
 
-# SHA-256 of the expected lowercase Instagram account username (verified via IG_USERNAME secret).
+# SHA-256 of the expected lowercase account username (verified via IG_USERNAME secret).
 EXPECTED_ACCOUNT_SHA256 = "09a698217de1810c27578064347eedc884254520c479e0866c3944769e083de9"
 
 # Maximum posts/reels added to the collection per run (oldest missing first).
-# Scheduled runs use 60 (120/day across 2 runs, with mid-batch breathers) to
-# stay below Instagram's datacenter action-block threshold.
 MAX_SAVES_PER_RUN = 60
-DEFAULT_SCHEDULED_LIMIT = 60
+DEFAULT_SCHEDULED_LIMIT = 30
 
-# Optional proactive page-request cap per run (0 = scan completely in one run,
-# relying on endpoint-aware pacing and breathers to avoid HTTP 429).
-DEFAULT_MAX_SCAN_PAGES = 0
+# Proactive page-request cap per run so initial backfills checkpoint cleanly
+# instead of triggering HTTP 429 rate limits (0 = unlimited when explicitly passed).
+DEFAULT_MAX_SCAN_PAGES = 65
 
 # Consecutive already-cataloged items required (after the top 3 pinned-eligible
 # grid slots) to stop incremental page-1 creator scans safely.
 INCREMENTAL_KNOWN_STREAK = 5
 
-# Automatic cooldown window written to cache if Instagram returns HTTP 429.
-RATE_LIMIT_COOLDOWN_HOURS = 6
+# Shared automatic cooldown window (in hours) across all three repositories on HTTP 429.
+RATE_LIMIT_COOLDOWN_HOURS = 12
+
+# Quiet window (in minutes) between scheduled runs across sibling repositories.
+CROSS_REPO_QUIET_MINUTES = 45
+
+# Sibling repositories sharing the same account and HTTP 429 cooldown state.
+SIBLING_REPOS = (
+    "JibrilAbdulkadir14/youtubers-auto-saver",
+    "JibrilAbdulkadir14/wtj-collections",
+    "JibrilAbdulkadir14/british-and-running-collection",
+)
+COOLDOWN_MARKER_STEP = "Record HTTP 429 cooldown marker"
 
 # Only posts and reels (media_type 1 = photo, 2 = video/reel, 8 = carousel).
 MEDIA_TYPES = {1, 2, 8}
-

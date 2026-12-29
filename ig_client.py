@@ -1,9 +1,10 @@
-"""Shared Instagram login, safe error formatting, and resumable/incremental reader (instagrapi 3.x).
+"""Shared sign-in, safe error formatting, cross-repo cooldown coordination,
+and resumable/incremental collection sync (instagrapi 3.x).
 
 Auth order:
-1. IG_SESSION (saved instagrapi settings JSON or browser sessionid) -- strongly preferred.
-   Reusing a session created on a real device avoids hitting accounts/login from
-   GitHub Actions datacenter IPs (which Instagram blocks with ClientNeedsUpgradeError).
+1. IG_SESSION (saved settings JSON or browser sessionid) -- strongly preferred.
+   Reusing a session created on a trusted device avoids hitting password login
+   endpoints from cloud runner IPs.
 2. IG_USERNAME + IG_PASSWORD -- fallback only when IG_SESSION is not set.
 """
 from dataclasses import dataclass
@@ -16,25 +17,37 @@ import random
 import re
 import time
 from typing import Optional
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 
-from config import EXPECTED_ACCOUNT_SHA256, EXPECTED_COLLECTION_SHA256, COLLECTION_NAME, INCREMENTAL_KNOWN_STREAK, MEDIA_TYPES, RATE_LIMIT_COOLDOWN_HOURS
+from config import (
+    COLLECTION_NAME,
+    COOLDOWN_MARKER_STEP,
+    CROSS_REPO_QUIET_MINUTES,
+    EXPECTED_ACCOUNT_SHA256,
+    EXPECTED_COLLECTION_SHA256,
+    INCREMENTAL_KNOWN_STREAK,
+    MEDIA_TYPES,
+    RATE_LIMIT_COOLDOWN_HOURS,
+    SIBLING_REPOS,
+)
 
 MAX_PAGES = 1000
 COLLECTION_CACHE_SCHEMA_VERSION = 2
 
 
 class SafetyStop(RuntimeError):
-    """Raised when a scan, login, or save cannot be safely verified."""
+    """Raised when a scan, sign-in, or save cannot be safely verified."""
 
 
 class RateLimitStop(SafetyStop):
-    """Raised when Instagram throttles requests (HTTP 429 / feedback_required)."""
+    """Raised when upstream throttles requests (HTTP 429 / feedback_required)."""
 
 
 class ScanBudgetReached(Exception):
-    """Raised when a run reaches its proactive page budget and checkpoints cleanly."""
+    """Raised when a run reaches its proactive page/time budget and checkpoints cleanly."""
 
 
 @dataclass(frozen=True)
@@ -74,7 +87,7 @@ def safe_exception(exc: Exception) -> str:
     error_type = getattr(exc, "error_type", None)
     if isinstance(error_type, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", error_type):
         parts.append(error_type)
-    elif "your version of instagram is out of date" in str(exc).lower():
+    elif "out of date" in str(exc).lower() and "version" in str(exc).lower():
         parts.append("app_out_of_date")
     if name in {"UnknownError", "ClientError", "ClientBadRequestError"}:
         safe_msg = _sanitize_api_message(str(exc))
@@ -120,6 +133,124 @@ def parse_utc_timestamp(raw: Optional[str]) -> Optional[datetime]:
 
 def account_sha256(username: str) -> str:
     return hashlib.sha256(username.strip().lower().encode("utf-8")).hexdigest()
+
+
+def _gh_get_json(url: str, token: str = "") -> Optional[dict]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "collection-sync-coordinator",
+    }
+    attempts = [True, False] if token else [False]
+    for use_token in attempts:
+        req_headers = dict(headers)
+        if use_token:
+            req_headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(url, headers=req_headers)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data if isinstance(data, dict) else None
+        except urllib.error.HTTPError as err:
+            if use_token and err.code in (401, 403):
+                continue
+            return None
+        except Exception:
+            return None
+    return None
+
+
+def check_cross_repo_cooldown(
+    current_repo: Optional[str] = None,
+    now: Optional[datetime] = None,
+    check_quiet_buffer: bool = False,
+    fetch_json=_gh_get_json,
+) -> tuple[Optional[datetime], str]:
+    """Inspect sibling GitHub Actions runs so all three repositories share the same
+    HTTP 429 cooldown window and never run concurrently on the same account.
+    """
+    current = now or datetime.now(timezone.utc)
+    token = (os.environ.get("GH_COOLDOWN_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    current_norm = (current_repo or "").strip().lower()
+    lookback_cutoff = current - timedelta(hours=RATE_LIMIT_COOLDOWN_HOURS)
+    best_until: Optional[datetime] = None
+    best_reason = ""
+
+    def _record(candidate: datetime, reason: str) -> None:
+        nonlocal best_until, best_reason
+        if candidate > current and (best_until is None or candidate > best_until):
+            best_until = candidate
+            best_reason = reason
+
+    for repo in SIBLING_REPOS:
+        is_sibling = repo.lower() != current_norm
+        runs_payload = fetch_json(f"https://api.github.com/repos/{repo}/actions/runs?per_page=6", token)
+        if not isinstance(runs_payload, dict):
+            continue
+        runs = runs_payload.get("workflow_runs")
+        if not isinstance(runs, list):
+            continue
+
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            event = str(run.get("event") or "")
+            wf_name = str(run.get("name") or "").lower()
+            if event not in ("schedule", "workflow_dispatch") or "login" in wf_name:
+                continue
+
+            status = str(run.get("status") or "")
+            if is_sibling and status in ("in_progress", "queued", "waiting", "pending"):
+                _record(
+                    current + timedelta(minutes=CROSS_REPO_QUIET_MINUTES),
+                    f"sibling repo {repo} has an active sync in progress",
+                )
+                continue
+
+            updated_at = parse_utc_timestamp(run.get("updated_at"))
+            started_at = parse_utc_timestamp(run.get("run_started_at") or run.get("created_at"))
+            if is_sibling and check_quiet_buffer and updated_at is not None and started_at is not None:
+                duration_s = (updated_at - started_at).total_seconds()
+                if duration_s >= 60:
+                    quiet_until = updated_at + timedelta(minutes=CROSS_REPO_QUIET_MINUTES)
+                    if quiet_until > current:
+                        _record(quiet_until, f"sibling repo {repo} finished a sync recently")
+
+            run_id = run.get("id")
+            if status == "completed" and run_id and updated_at is not None and updated_at > lookback_cutoff:
+                jobs_payload = fetch_json(
+                    f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?per_page=10",
+                    token,
+                )
+                jobs = jobs_payload.get("jobs") if isinstance(jobs_payload, dict) else None
+                if not isinstance(jobs, list):
+                    continue
+                for job in jobs:
+                    steps = job.get("steps") if isinstance(job, dict) else None
+                    if not isinstance(steps, list):
+                        continue
+                    for step in steps:
+                        if (
+                            isinstance(step, dict)
+                            and step.get("name") == COOLDOWN_MARKER_STEP
+                            and step.get("conclusion") == "success"
+                        ):
+                            ts = (
+                                parse_utc_timestamp(step.get("completed_at"))
+                                or parse_utc_timestamp(job.get("completed_at"))
+                                or updated_at
+                            )
+                            _record(
+                                ts + timedelta(hours=RATE_LIMIT_COOLDOWN_HOURS),
+                                f"shared HTTP 429 cooldown from {repo}",
+                            )
+
+    return best_until, best_reason
+
+
+def write_cooldown_marker(cache_file: str | Path, until: datetime) -> None:
+    base_dir = Path(cache_file).parent if cache_file else Path(".cache")
+    base_dir.mkdir(parents=True, exist_ok=True)
+    (base_dir / "rate_limit_cooldown.txt").write_text(until.isoformat(), encoding="utf-8")
 
 
 class SyncCache:
@@ -243,6 +374,14 @@ class SyncCache:
         self.save()
         return parse_utc_timestamp(self.data["cooldown_until"]) or until
 
+    def set_cooldown_until(self, until: datetime) -> datetime:
+        target = until.astimezone(timezone.utc)
+        existing = parse_utc_timestamp(self.data.get("cooldown_until"))
+        if existing is None or target > existing:
+            self.data["cooldown_until"] = target.isoformat()
+            self.save()
+        return parse_utc_timestamp(self.data["cooldown_until"]) or target
+
     def unsaveable_ids(self) -> set[str]:
         raw = self.data.get("unsaveable")
         if not isinstance(raw, list):
@@ -308,13 +447,13 @@ def _pin_device_uuids(cl, seed: str) -> None:
 def login():
     from instagrapi import Client
 
-    print("Logging in to Instagram...", flush=True)
+    print("Signing in...", flush=True)
     cl = Client()
     cl.delay_range = [1, 3]
 
     def _no_prompt(*_args, **_kwargs):
         raise SafetyStop(
-            "Instagram requires interactive verification; refresh IG_SESSION from your home PC."
+            "Interactive verification is required; refresh IG_SESSION from your trusted computer."
         )
 
     cl.challenge_code_handler = _no_prompt
@@ -326,7 +465,7 @@ def login():
 
     expected = (os.environ.get("IG_USERNAME") or "").strip().lower()
     if not expected or account_sha256(expected) != EXPECTED_ACCOUNT_SHA256:
-        raise SafetyStop("IG_USERNAME must match the configured Instagram account.")
+        raise SafetyStop("IG_USERNAME must match the configured account.")
 
     session = (os.environ.get("IG_SESSION") or "").strip()
     if session:
@@ -344,8 +483,8 @@ def login():
             except Exception as exc:
                 cls = RateLimitStop if is_rate_limit_exception(exc) else SafetyStop
                 raise cls(
-                    f"Saved Instagram session could not be verified ({safe_exception(exc)}). "
-                    "No password login or automatic retry was attempted."
+                    f"Saved session could not be verified ({safe_exception(exc)}). "
+                    "No password sign-in or automatic retry was attempted."
                 ) from None
         else:
             cleaned = urllib.parse.unquote(session.strip().strip('"').strip("'"))
@@ -358,8 +497,8 @@ def login():
             except Exception as exc:
                 cls = RateLimitStop if is_rate_limit_exception(exc) else SafetyStop
                 raise cls(
-                    f"Saved Instagram session could not be verified ({safe_exception(exc)}). "
-                    "No password login or automatic retry was attempted."
+                    f"Saved session could not be verified ({safe_exception(exc)}). "
+                    "No password sign-in or automatic retry was attempted."
                 ) from None
     else:
         pw = os.environ.get("IG_PASSWORD") or ""
@@ -368,37 +507,37 @@ def login():
         method = os.environ.get("IG_LOGIN_METHOD", "caa").lower()
         try:
             if method == "legacy":
-                print("Trying legacy login...", flush=True)
+                print("Trying legacy sign-in...", flush=True)
                 cl.login_legacy(expected, pw)
             else:
-                print("Trying default (CAA) login...", flush=True)
+                print("Trying default (CAA) sign-in...", flush=True)
                 cl.login(expected, pw)
             info = cl.account_info()
         except SafetyStop:
             raise
         except Exception as exc:
             cls = RateLimitStop if is_rate_limit_exception(exc) else SafetyStop
-            raise cls(f"Instagram password login failed ({safe_exception(exc)}).") from None
+            raise cls(f"Password sign-in failed ({safe_exception(exc)}).") from None
 
     if account_sha256(str(getattr(info, "username", ""))) != EXPECTED_ACCOUNT_SHA256:
-        raise SafetyStop("The Instagram session belongs to a different account.")
-    # Prevent urllib3 inside instagrapi from firing 3 rapid retries in ~14s on HTTP 429.
+        raise SafetyStop("The active session belongs to a different account.")
+    # Prevent urllib3 inside instagrapi from firing rapid retries on HTTP 429.
     if hasattr(cl, "set_retry_config"):
         cl.set_retry_config(session_retry_statuses=[500, 502, 503, 504])
-    # Clear instagrapi's per-request delay_range after login so pagination only
-    # sleeps once in InstagramCollectionSync.request() instead of double-sleeping.
+    # Clear per-request delay_range after sign-in so pagination only sleeps once
+    # in CollectionSync.request() instead of double-sleeping.
     cl.delay_range = []
-    print("Login OK.", flush=True)
+    print("Sign-in OK.", flush=True)
     return cl
 
 
-def find_collection_pk(cl, name: str) -> int:
-    reader = InstagramCollectionSync(cl)
-    meta = reader.find_collection_meta(name)
+def find_collection_pk(cl, name: str, expected_sha256: Optional[str] = None) -> int:
+    reader = CollectionSync(cl)
+    meta = reader.find_collection_meta(name, expected_sha256=expected_sha256)
     return int(meta["collection_id"])
 
 
-class InstagramCollectionSync:
+class CollectionSync:
     """Paginates creator posts/Reels and target collection items safely,
     supporting resumable per-page checkpoints and 1-page incremental scans.
     """
@@ -438,25 +577,25 @@ class InstagramCollectionSync:
 
     def request(self, endpoint: str, **kwargs) -> dict:
         if endpoint == "clips/user/":
-            if self.clips_requests_made > 0 and self.clips_requests_made % 16 == 0:
-                self.sleep(random.uniform(45.0, 70.0))
-            self.sleep(random.uniform(8.5, 13.5))
+            if self.clips_requests_made > 0 and self.clips_requests_made % 10 == 0:
+                self.sleep(random.uniform(60.0, 95.0))
+            self.sleep(random.uniform(11.0, 17.0))
         elif endpoint.startswith("users/"):
-            self.sleep(random.uniform(5.0, 8.0))
+            self.sleep(random.uniform(6.5, 10.5))
         else:
-            if self.requests_made > 0 and self.requests_made % 30 == 0:
-                self.sleep(random.uniform(35.0, 55.0))
-            self.sleep(random.uniform(4.5, 7.5))
+            if self.requests_made > 0 and self.requests_made % 15 == 0:
+                self.sleep(random.uniform(50.0, 80.0))
+            self.sleep(random.uniform(7.5, 12.5))
         try:
             result = self.client.private_request(endpoint, **kwargs)
         except Exception as exc:
             cls = RateLimitStop if is_rate_limit_exception(exc) else SafetyStop
-            raise cls(f"Instagram request {endpoint} failed ({safe_exception(exc)}).") from None
+            raise cls(f"Upstream request {endpoint} failed ({safe_exception(exc)}).") from None
         self.requests_made += 1
         if endpoint == "clips/user/":
             self.clips_requests_made += 1
         if not isinstance(result, dict) or result.get("status", "ok") != "ok":
-            raise SafetyStop(f"Instagram did not return a successful response for {endpoint}.")
+            raise SafetyStop(f"Upstream did not return a successful response for {endpoint}.")
         return result
 
     def pages(self, read_page, start_cursor: str = ""):
@@ -467,11 +606,11 @@ class InstagramCollectionSync:
             data, next_cursor, more = read_page(cursor)
             self._consume_scan_page()
             if not isinstance(data, list):
-                raise SafetyStop("Instagram returned an incomplete page.")
+                raise SafetyStop("Upstream returned an incomplete page.")
             if not next_cursor and more:
-                raise SafetyStop("Instagram reported another page without a cursor; scan is incomplete.")
+                raise SafetyStop("Upstream reported another page without a cursor; scan is incomplete.")
             if next_cursor and (not data or str(next_cursor) in seen):
-                raise SafetyStop("Instagram pagination did not make progress.")
+                raise SafetyStop("Pagination did not make progress.")
             yield data, (str(next_cursor) if next_cursor else "")
             if not next_cursor:
                 return
@@ -481,7 +620,7 @@ class InstagramCollectionSync:
 
     def parse_post(self, raw, username: str = "", filter_media_types: bool = False):
         if not isinstance(raw, dict):
-            raise SafetyStop("Instagram returned a malformed media entry.")
+            raise SafetyStop("Upstream returned a malformed media entry.")
         media = raw.get("media") if isinstance(raw.get("media"), dict) else raw
         media_type = media.get("media_type")
         if filter_media_types and media_type is not None and int(media_type) not in MEDIA_TYPES:
@@ -491,7 +630,7 @@ class InstagramCollectionSync:
             pk = pk.split("_", 1)[0]
         taken_at_raw = media.get("taken_at")
         if pk is None or taken_at_raw is None:
-            raise SafetyStop("Instagram returned a post without a usable ID or timestamp.")
+            raise SafetyStop("Upstream returned a post without a usable ID or timestamp.")
         if isinstance(taken_at_raw, datetime):
             dt = taken_at_raw if taken_at_raw.tzinfo else taken_at_raw.replace(tzinfo=timezone.utc)
         else:
@@ -501,7 +640,22 @@ class InstagramCollectionSync:
             owner_user = str(media["user"].get("username") or "")
         return Post(str(pk), dt, owner_user)
 
-    def find_collection_meta(self, name: str) -> dict:
+    def find_collection_meta(self, name: str, expected_sha256: Optional[str] = None) -> dict:
+        guard_hash = expected_sha256
+        if guard_hash is None and name.casefold() == COLLECTION_NAME.casefold():
+            guard_hash = EXPECTED_COLLECTION_SHA256
+
+        def _matches(item: object) -> bool:
+            if not isinstance(item, dict):
+                return False
+            if str(item.get("collection_name", "")).casefold() != name.casefold():
+                return False
+            if guard_hash:
+                actual_hash = hashlib.sha256(str(item.get("collection_id", "")).encode("utf-8")).hexdigest()
+                if actual_hash != guard_hash:
+                    return False
+            return True
+
         def get_page(cursor):
             params = {
                 "collection_types": '["ALL_MEDIA_AUTO_COLLECTION","PRODUCT_AUTO_COLLECTION","MEDIA","PUBLIC"]',
@@ -517,9 +671,7 @@ class InstagramCollectionSync:
 
         for page, _ in self.pages(get_page):
             for item in page:
-                if isinstance(item, dict) and str(item.get("collection_name", "")).casefold() == name.casefold():
-                    if name.casefold() == COLLECTION_NAME.casefold() and hashlib.sha256(str(item.get("collection_id", "")).encode("utf-8")).hexdigest() != EXPECTED_COLLECTION_SHA256:
-                        continue
+                if _matches(item):
                     return item
 
         def get_unfiltered_page(cursor):
@@ -533,12 +685,10 @@ class InstagramCollectionSync:
 
         for page, _ in self.pages(get_unfiltered_page):
             for item in page:
-                if isinstance(item, dict) and str(item.get("collection_name", "")).casefold() == name.casefold():
-                    if name.casefold() == COLLECTION_NAME.casefold() and hashlib.sha256(str(item.get("collection_id", "")).encode("utf-8")).hexdigest() != EXPECTED_COLLECTION_SHA256:
-                        continue
+                if _matches(item):
                     return item
 
-        raise SafetyStop(f"Expected Instagram collection {name!r} could not be found on the configured account.")
+        raise SafetyStop(f"Expected collection {name!r} could not be found on the configured account.")
 
     @staticmethod
     def _serialize_post(post: Post) -> dict:
@@ -675,7 +825,6 @@ class InstagramCollectionSync:
                             flush=True,
                         )
                         return merged
-                # Collection order or count changed deeper down (e.g., manual unsave) -> full rescan
                 col.clear()
                 col.update(
                     {
@@ -771,7 +920,7 @@ class InstagramCollectionSync:
             data = self.request("clips/user/", data=payload)
             paging = data.get("paging_info") or {}
             if not isinstance(paging, dict):
-                raise SafetyStop("Instagram did not provide Reels pagination information.")
+                raise SafetyStop("Upstream did not provide Reels pagination information.")
             return data.get("items"), paging.get("max_id"), paging.get("more_available")
 
         if self.cache is None:
@@ -903,7 +1052,7 @@ class InstagramCollectionSync:
         return None
 
     def _try_compound_save(self, collection_id: str, post: Post, owner_uid: str) -> bool:
-        self.sleep(random.uniform(3.5, 6.0))
+        self.sleep(random.uniform(4.5, 7.5))
         compound_id = f"{post.pk}_{owner_uid}"
         payload = self.client.with_action_data(
             {
@@ -919,13 +1068,13 @@ class InstagramCollectionSync:
         probe_ids = [f"{post.pk}_{owner_uid}", post.pk] if owner_uid else [post.pk]
         last_reason: Optional[str] = None
         for probe_id in probe_ids:
-            self.sleep(random.uniform(3.5, 6.0))
+            self.sleep(random.uniform(4.5, 7.5))
             try:
                 info = self.client.private_request(f"media/{probe_id}/info/")
             except Exception as info_exc:
                 if is_rate_limit_exception(info_exc):
                     raise RateLimitStop(
-                        f"Instagram request media/info/ failed ({safe_exception(info_exc)})."
+                        f"Upstream request media/info/ failed ({safe_exception(info_exc)})."
                     ) from None
                 exc_name = type(info_exc).__name__
                 status = getattr(getattr(info_exc, "response", None), "status_code", None) or getattr(info_exc, "code", None)
@@ -945,10 +1094,10 @@ class InstagramCollectionSync:
 
     def save_to_collection(self, collection_id: str, post: Post):
         if self.saves_performed == 30:
-            self.sleep(random.uniform(90.0, 135.0))
+            self.sleep(random.uniform(110.0, 160.0))
         elif self.saves_performed > 0 and self.saves_performed % 10 == 0:
-            self.sleep(random.uniform(45.0, 75.0))
-        self.sleep(random.uniform(18.0, 30.0))
+            self.sleep(random.uniform(55.0, 85.0))
+        self.sleep(random.uniform(22.0, 35.0))
         try:
             ok = self.client.media_save(post.pk, collection_pk=int(collection_id)) is True
         except Exception as exc:

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Scan posts and Reels from CREATORS (using a persistent resumable/incremental
 catalog cache to avoid HTTP 429), deduplicate against the selected collection,
-and add the oldest missing posts first so Instagram displays the collection in
+and add the oldest missing posts first so the collection displays in
 newest-to-oldest order.
 """
 import argparse
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 import sys
@@ -20,15 +21,17 @@ from config import (
     RATE_LIMIT_COOLDOWN_HOURS,
 )
 from ig_client import (
-    InstagramCollectionSync,
+    CollectionSync,
     Post,
     RateLimitStop,
     SafetyStop,
     ScanBudgetReached,
     SyncCache,
+    check_cross_repo_cooldown,
     login,
     parse_utc_timestamp,
     safe_exception,
+    write_cooldown_marker,
 )
 
 
@@ -80,7 +83,7 @@ def apply_batch(
             continue
         if not outcome:
             raise SafetyStop(
-                f"Instagram did not confirm saving post {post.pk} (@{post.username}). "
+                f"Upstream did not confirm saving post {post.pk} (@{post.username}). "
                 "Inspect the collection before retrying."
             )
         present_ids.add(post.pk)
@@ -142,19 +145,19 @@ def run(argv=None):
     parser.add_argument(
         "--max-scan-pages",
         type=int,
-        default=0,
-        help="optional proactive page-request budget per run (0 = scan completely in one run)",
+        default=DEFAULT_MAX_SCAN_PAGES,
+        help="proactive page-request budget per run (0 = scan completely in one run)",
     )
     parser.add_argument(
         "--max-scan-minutes",
         type=int,
         default=0,
-        help="optional wall-clock scan budget in minutes so large initial backfills checkpoint before overlapping staggered schedules",
+        help="optional wall-clock scan budget in minutes so large initial backfills checkpoint cleanly",
     )
     parser.add_argument(
         "--rescan-collection",
         action="store_true",
-        help="clear only the cached collection snapshot and re-paginate the selected collection from scratch (keeps creator catalogs)",
+        help="clear only the cached collection snapshot and re-paginate the selected collection from scratch",
     )
     parser.add_argument(
         "--full-rescan",
@@ -164,11 +167,18 @@ def run(argv=None):
     parser.add_argument(
         "--cache-report",
         action="store_true",
-        help="print offline creator timeline report from --cache-file without contacting Instagram",
+        help="print offline creator timeline report from --cache-file without making network requests",
     )
-    parser.add_argument("--other-cache-file", default="", help="Account cooldown cache from the other collection")
-    # Legacy option is accepted for compatibility, but never bypasses cooldowns.
-    parser.add_argument("--ignore-cooldown", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--other-cache-file",
+        default="",
+        help="account cooldown cache from the sibling collection group",
+    )
+    parser.add_argument(
+        "--ignore-cooldown",
+        action="store_true",
+        help="ignore active IG_COOLDOWN_UNTIL or automatic 429 cooldown window",
+    )
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= MAX_SAVES_PER_RUN:
         raise SafetyStop(f"The per-run limit must be between 1 and {MAX_SAVES_PER_RUN} posts.")
@@ -185,23 +195,35 @@ def run(argv=None):
     max_pages: Optional[int] = args.max_scan_pages if args.max_scan_pages > 0 else None
     max_seconds: Optional[float] = (args.max_scan_minutes * 60.0) if args.max_scan_minutes > 0 else None
 
-    env_cd = os.environ.get("IG_COOLDOWN_UNTIL")
-    active_cd = (
-        cache.active_cooldown(env_cooldown=env_cd)
-        if cache is not None
-        else parse_utc_timestamp(env_cd)
-    )
-    if args.other_cache_file:
-        other_cd = SyncCache(args.other_cache_file).active_cooldown()
-        if other_cd is not None and (active_cd is None or other_cd > active_cd):
-            active_cd = other_cd
-    if active_cd is not None:
-        from datetime import datetime, timezone
-
-        if active_cd > datetime.now(timezone.utc):
+    if not args.ignore_cooldown:
+        now_utc = datetime.now(timezone.utc)
+        env_cd = os.environ.get("IG_COOLDOWN_UNTIL")
+        active_cd = (
+            cache.active_cooldown(env_cooldown=env_cd, now=now_utc)
+            if cache is not None
+            else parse_utc_timestamp(env_cd)
+        )
+        reason = "local/configured cooldown"
+        if args.other_cache_file:
+            other_cd = SyncCache(args.other_cache_file).active_cooldown(now=now_utc)
+            if other_cd is not None and (active_cd is None or other_cd > active_cd):
+                active_cd = other_cd
+                reason = "sibling group cooldown"
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            shared_cd, shared_reason = check_cross_repo_cooldown(
+                current_repo=os.environ.get("GITHUB_REPOSITORY"),
+                now=now_utc,
+                check_quiet_buffer=(os.environ.get("GITHUB_EVENT_NAME") == "schedule"),
+            )
+            if shared_cd is not None and (active_cd is None or shared_cd > active_cd):
+                active_cd = shared_cd
+                reason = shared_reason
+                if cache is not None and "HTTP 429" in shared_reason:
+                    cache.set_cooldown_until(shared_cd)
+        if active_cd is not None and active_cd > now_utc:
             print(
-                f"Cooldown active until {active_cd.isoformat()}; skipping run without "
-                "contacting Instagram so rate limits recover cleanly.",
+                f"Cooldown active until {active_cd.isoformat()} ({reason}); pausing run "
+                "without contacting upstream so rate limits recover cleanly.",
                 flush=True,
             )
             return
@@ -218,7 +240,7 @@ def run(argv=None):
 
     try:
         cl = login()
-        sync = InstagramCollectionSync(cl, cache=cache, max_scan_pages=max_pages, max_scan_seconds=max_seconds)
+        sync = CollectionSync(cl, cache=cache, max_scan_pages=max_pages, max_scan_seconds=max_seconds)
         meta = sync.find_collection_meta(COLLECTION_NAME)
         meta_fetched_at = time.monotonic()
         collection_id = str(meta["collection_id"])
@@ -277,21 +299,29 @@ def run(argv=None):
     except ScanBudgetReached as exc:
         done_creators = cache.completed_creator_count(CREATORS) if cache is not None else 0
         print(
-            f"Paused large initial catalog scan cleanly ({exc}; "
-            f"{done_creators}/{len(CREATORS)} creators complete) so runs never overlap schedules. "
+            f"Paused initial catalog scan cleanly ({exc}; "
+            f"{done_creators}/{len(CREATORS)} creators complete) so runs stay well below HTTP 429 limits. "
             "Progress is saved in cache; next run will resume automatically.",
             flush=True,
         )
         return
     except RateLimitStop:
-        if cache is not None:
-            until = cache.set_cooldown(RATE_LIMIT_COOLDOWN_HOURS)
-            print(
-                f"Saved scan progress and set automatic {RATE_LIMIT_COOLDOWN_HOURS}h cooldown "
-                f"until {until.isoformat()} to let the account recover.",
-                file=sys.stderr,
-                flush=True,
-            )
+        now_utc = datetime.now(timezone.utc)
+        until = (
+            cache.set_cooldown(RATE_LIMIT_COOLDOWN_HOURS, now=now_utc)
+            if cache is not None
+            else (now_utc + timedelta(hours=RATE_LIMIT_COOLDOWN_HOURS))
+        )
+        if args.other_cache_file:
+            SyncCache(args.other_cache_file).set_cooldown(RATE_LIMIT_COOLDOWN_HOURS, now=now_utc)
+        if args.cache_file or os.environ.get("GITHUB_ACTIONS") == "true":
+            write_cooldown_marker(args.cache_file or ".cache/ig_sync_cache.json", until)
+        print(
+            f"Saved scan progress and set automatic {RATE_LIMIT_COOLDOWN_HOURS}h cooldown "
+            f"until {until.isoformat()} to let the account recover.",
+            file=sys.stderr,
+            flush=True,
+        )
         raise
 
 
@@ -304,7 +334,7 @@ if __name__ == "__main__":
         sys.exit(1)
     except Exception as exc:
         print(
-            f"STOPPED: Instagram access failed ({safe_exception(exc)}); no automatic retry.",
+            f"STOPPED: Remote access failed ({safe_exception(exc)}); no automatic retry.",
             file=sys.stderr,
         )
         sys.exit(1)
