@@ -75,6 +75,9 @@ class BritishSyncTests(unittest.TestCase):
                 "leahballlifts",
                 "lucyge0rgia",
                 "zoerae",
+                "conagh_kat",
+                "ekinsuofficial",
+                "emilyannwillcox",
             ],
         )
 
