@@ -1,14 +1,43 @@
-CREATORS = [
-    "alexandrabrown__",
-    "jwarnockk",
-    "hannahtrenches",
-    "marymccarths",
-    "leahballlifts",
-]
+import os
 
-COLLECTION_NAME = "British"
-# Exact destination guard (SHA-256 of the collection ID from the supplied URL).
-EXPECTED_COLLECTION_SHA256 = "d10399a469ca34f1b083a54cbe79d6f71f3557e65770ad1739060065b6f54d17"
+# Select exactly one collection per invocation; never combine creator catalogs.
+COLLECTIONS = {
+    "british": {
+        "name": "British",
+        "id_sha256": "d10399a469ca34f1b083a54cbe79d6f71f3557e65770ad1739060065b6f54d17",
+        "creators": [
+            "alexandrabrown__",
+            "jwarnockk",
+            "hannahtrenches",
+            "marymccarths",
+            "leahballlifts",
+        ],
+    },
+    "running": {
+        "name": "Running Influencers",
+        "id_sha256": "68884b3bc68ed04d517a9b4ec746fe8b7fcd140b8cd89d86f3416bf8227afd6d",
+        "creators": [
+            "happywithmeg",
+            "savannahsachdev",
+            "lizzie.ramey",
+            "chelseatrevor",
+            "anyaculling",
+            "miglesiasx",
+            "hollyjobrooks",
+            "leahballlifts",
+            "dailydoseof.rose",
+            "amira_rajab",
+            "eatlizabeth",
+        ],
+    },
+}
+COLLECTION_GROUP = os.environ.get("IG_COLLECTION_GROUP", "british")
+if COLLECTION_GROUP not in COLLECTIONS:
+    raise ValueError("Unknown IG_COLLECTION_GROUP; refusing to access Instagram.")
+selected = COLLECTIONS[COLLECTION_GROUP]
+CREATORS = selected["creators"]
+COLLECTION_NAME = selected["name"]
+EXPECTED_COLLECTION_SHA256 = selected["id_sha256"]
 
 # SHA-256 of the expected lowercase Instagram account username (verified via IG_USERNAME secret).
 EXPECTED_ACCOUNT_SHA256 = "09a698217de1810c27578064347eedc884254520c479e0866c3944769e083de9"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Scan posts and Reels from CREATORS (using a persistent resumable/incremental
-catalog cache to avoid HTTP 429), deduplicate against the British collection,
+catalog cache to avoid HTTP 429), deduplicate against the selected collection,
 and add the oldest missing posts first so Instagram displays the collection in
 newest-to-oldest order.
 """
@@ -116,7 +116,7 @@ def print_cache_report(cache: SyncCache, expected_creators: Sequence[str] = CREA
 
 def run(argv=None):
     parser = argparse.ArgumentParser(
-        description="Scan creators' posts & Reels, deduplicate, and save oldest missing first to British"
+        description="Scan creators' posts & Reels, deduplicate, and save oldest missing first to the selected collection"
     )
     parser.add_argument(
         "--apply",
@@ -154,7 +154,7 @@ def run(argv=None):
     parser.add_argument(
         "--rescan-collection",
         action="store_true",
-        help="clear only the cached collection snapshot and re-paginate British from scratch (keeps creator catalogs)",
+        help="clear only the cached collection snapshot and re-paginate the selected collection from scratch (keeps creator catalogs)",
     )
     parser.add_argument(
         "--full-rescan",
@@ -166,11 +166,9 @@ def run(argv=None):
         action="store_true",
         help="print offline creator timeline report from --cache-file without contacting Instagram",
     )
-    parser.add_argument(
-        "--ignore-cooldown",
-        action="store_true",
-        help="ignore active IG_COOLDOWN_UNTIL or cached 429 cooldown window",
-    )
+    parser.add_argument("--other-cache-file", default="", help="Account cooldown cache from the other collection")
+    # Legacy option is accepted for compatibility, but never bypasses cooldowns.
+    parser.add_argument("--ignore-cooldown", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= MAX_SAVES_PER_RUN:
         raise SafetyStop(f"The per-run limit must be between 1 and {MAX_SAVES_PER_RUN} posts.")
@@ -187,23 +185,26 @@ def run(argv=None):
     max_pages: Optional[int] = args.max_scan_pages if args.max_scan_pages > 0 else None
     max_seconds: Optional[float] = (args.max_scan_minutes * 60.0) if args.max_scan_minutes > 0 else None
 
-    if not args.ignore_cooldown:
-        env_cd = os.environ.get("IG_COOLDOWN_UNTIL")
-        active_cd = (
-            cache.active_cooldown(env_cooldown=env_cd)
-            if cache is not None
-            else parse_utc_timestamp(env_cd)
-        )
-        if active_cd is not None:
-            from datetime import datetime, timezone
+    env_cd = os.environ.get("IG_COOLDOWN_UNTIL")
+    active_cd = (
+        cache.active_cooldown(env_cooldown=env_cd)
+        if cache is not None
+        else parse_utc_timestamp(env_cd)
+    )
+    if args.other_cache_file:
+        other_cd = SyncCache(args.other_cache_file).active_cooldown()
+        if other_cd is not None and (active_cd is None or other_cd > active_cd):
+            active_cd = other_cd
+    if active_cd is not None:
+        from datetime import datetime, timezone
 
-            if active_cd > datetime.now(timezone.utc):
-                print(
-                    f"Cooldown active until {active_cd.isoformat()}; skipping run without "
-                    "contacting Instagram so rate limits recover cleanly.",
-                    flush=True,
-                )
-                return
+        if active_cd > datetime.now(timezone.utc):
+            print(
+                f"Cooldown active until {active_cd.isoformat()}; skipping run without "
+                "contacting Instagram so rate limits recover cleanly.",
+                flush=True,
+            )
+            return
 
     if cache is not None and args.full_rescan:
         print("Clearing cached catalogs (--full-rescan requested).", flush=True)

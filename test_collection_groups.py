@@ -1,0 +1,19 @@
+import hashlib
+import os
+import subprocess
+import sys
+import json
+import unittest
+
+class GroupMappingTests(unittest.TestCase):
+    def test_groups_are_separate_and_leah_is_in_both(self):
+        from config import COLLECTIONS
+        self.assertEqual(COLLECTIONS["british"]["creators"], ["alexandrabrown__","jwarnockk","hannahtrenches","marymccarths","leahballlifts"])
+        self.assertEqual(COLLECTIONS["running"]["creators"], ["happywithmeg","savannahsachdev","lizzie.ramey","chelseatrevor","anyaculling","miglesiasx","hollyjobrooks","leahballlifts","dailydoseof.rose","amira_rajab","eatlizabeth"])
+        self.assertEqual(set(COLLECTIONS["british"]["creators"]) & set(COLLECTIONS["running"]["creators"]), {"leahballlifts"})
+        self.assertNotEqual(COLLECTIONS["british"]["id_sha256"], COLLECTIONS["running"]["id_sha256"])
+
+    def test_group_selector(self):
+        for group, expected in (("british", "British"), ("running", "Running Influencers")):
+            result = subprocess.check_output([sys.executable, "-c", "from config import COLLECTION_NAME; print(COLLECTION_NAME)"], env={**os.environ, "IG_COLLECTION_GROUP":group}, text=True)
+            self.assertEqual(result.strip(), expected)

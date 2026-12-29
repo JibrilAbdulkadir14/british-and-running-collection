@@ -1,8 +1,8 @@
 # British and Running Collection
 
-Independent Instagram auto-saver adapted from YouTubers Auto-Saver. The British collection is the only destination configured; a separate Running collection can be added once its link and creator list are supplied.
+Two independent Instagram saved-collection mappings, adapted from YouTubers Auto-Saver and WTJ collections. Both use the same account and secret names.
 
-## Creators
+## British (5 creators)
 
 - [@alexandrabrown__](https://www.instagram.com/alexandrabrown__/)
 - [@jwarnockk](https://www.instagram.com/jwarnockk/)
@@ -10,25 +10,41 @@ Independent Instagram auto-saver adapted from YouTubers Auto-Saver. The British 
 - [@marymccarths](https://www.instagram.com/marymccarths/)
 - [@leahballlifts](https://www.instagram.com/leahballlifts/)
 
-## Behavior
+## Running Influencers (11 creators)
 
-- Scan all accessible historical feed posts, carousels and Reels for the five creators. Cache progress, then incrementally scan new posts.
-- Deduplicate globally across creators and the target collection; save oldest missing posts first, using original publication timestamps (not grouped by creator). Instagram puts newly saved items at the top, so the normal collection display is newest-to-oldest. Existing items are not removed or forcibly reordered.
-- At most 60 additions per run, with existing pacing, resumable scanning, and automatic six-hour cooldown on rate limits.
-- Verify both the configured Instagram account and the exact British collection ID before saving. A same-named collection with a different ID is rejected.
-- No old YouTubers collection data, historical saved IDs, deletion workflows, or credentials are copied.
+- [@happywithmeg](https://www.instagram.com/happywithmeg/)
+- [@savannahsachdev](https://www.instagram.com/savannahsachdev/)
+- [@lizzie.ramey](https://www.instagram.com/lizzie.ramey/)
+- [@chelseatrevor](https://www.instagram.com/chelseatrevor/)
+- [@anyaculling](https://www.instagram.com/anyaculling/)
+- [@miglesiasx](https://www.instagram.com/miglesiasx/)
+- [@hollyjobrooks](https://www.instagram.com/hollyjobrooks/)
+- [@leahballlifts](https://www.instagram.com/leahballlifts/)
+- [@dailydoseof.rose](https://www.instagram.com/dailydoseof.rose/)
+- [@amira_rajab](https://www.instagram.com/amira_rajab/)
+- [@eatlizabeth](https://www.instagram.com/eatlizabeth/)
 
-## Setup
+@leahballlifts is intentionally in both collections.
 
-1. Add repository Actions secrets `IG_USERNAME` and `IG_SESSION` (existing approved session); `IG_PASSWORD` is optional fallback. Never commit credentials.
-2. Run **Test British login** manually to verify the account and exact destination. Run **Auto-save British posts** with `apply=false` to preview, then choose `apply=true` for an intentional live run.
-3. After verification, set repository Actions variable `BRITISH_SYNC_ENABLED=true` to enable scheduled live syncs at **12:11 AM and 12:11 PM Calgary time**. This staggers the jobs from YouTubers and WTJ; other repositories' jobs may still overlap if delayed. The schedule is disabled by default pending setup.
-4. The optional `IG_COOLDOWN_UNTIL` repository variable can defer the job during a known account cooldown. Do not bypass rate limits. Separate repository caches do not automatically share cooldown state.
+## How it works
 
-Pushes to main run offline tests only. Manual previews do not save posts. Initial backfill can take multiple runs and inaccessible/deleted posts cannot be saved. Existing saved items remain in their existing positions; no destructive reorder is attempted.
+- Scan all accessible historical feed posts, carousels and Reels for each selected group. Cache progress independently; then scan incrementally for new posts.
+- Deduplicate within each destination, including collaborative posts, and save oldest missing posts first across all creators (by publication time). Instagram places newly saved items at the top, so the normal display is newest-to-oldest.
+- Verify the logged-in account and exact destination ID before saving. No original collection media IDs or deletion scripts are copied.
+- Up to 60 additions per run, with resumable pacing and automatic six-hour cooldowns. Both collection jobs share a workflow concurrency lock and inspect the other group's cached cooldown. Existing YouTubers and WTJ repositories are not altered; their independent cooldowns are not automatically shared.
+- Existing saved items are not removed or forcibly reordered; inaccessible/deleted posts cannot be saved.
+
+## Setup and manual runs
+
+No live run or push-triggered workflow is enabled on setup. Add the same approved account credentials as encrypted Actions secrets: `IG_USERNAME`, `IG_SESSION`, and optional `IG_PASSWORD`. GitHub does not expose old secret values, so enter the existing session locally or in GitHub Secrets; never commit it.
+
+In **Actions → British and Running collection sync → Run workflow**, choose `british` or `running`. Keep `apply=false` for a read-only preview, or set `apply=true` for a live sync. Select the batch limit and optionally rescan the collection. A manual run preflights the tests before accessing Instagram.
+
+Scheduled live jobs stay disabled until the repository Actions variable `COLLECTION_SYNC_ENABLED` is explicitly set to `true`. Proposed Calgary time schedules: British at 12:11 AM / 12:11 PM; Running at 6:11 AM / 6:11 PM. This staggers the four runs with YouTubers and WTJ, though delays in other repositories could still overlap. The optional variable `IG_COOLDOWN_UNTIL` defers both collections.
 
 ## Offline tests
 
 ```sh
 python -m unittest discover -s tests -v
+python -m unittest test_collection_groups -v
 ```
