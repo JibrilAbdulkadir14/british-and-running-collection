@@ -79,6 +79,7 @@ class BritishSyncTests(unittest.TestCase):
                 "ekinsuofficial",
                 "emilyannwillcox",
                 "lialiagla",
+                "becstewart__",
             ],
         )
 
@@ -580,3 +581,4 @@ class BritishSyncTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
