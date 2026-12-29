@@ -2,7 +2,7 @@
 
 Two independent Instagram saved-collection mappings, adapted from YouTubers Auto-Saver and WTJ collections. Both use the same account and secret names.
 
-## British (11 creators)
+## British (12 creators)
 
 - [@alexandrabrown__](https://www.instagram.com/alexandrabrown__/)
 - [@jwarnockk](https://www.instagram.com/jwarnockk/)
@@ -15,8 +15,9 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@ekinsuofficial](https://www.instagram.com/ekinsuofficial/)
 - [@emilyannwillcox](https://www.instagram.com/emilyannwillcox/)
 - [@lialiagla](https://www.instagram.com/lialiagla/)
+- [@becstewart__](https://www.instagram.com/becstewart__/)
 
-## Running Influencers (18 creators)
+## Running Influencers (19 creators)
 
 - [@happywithmeg](https://www.instagram.com/happywithmeg/)
 - [@savannahsachdev](https://www.instagram.com/savannahsachdev/)
@@ -34,6 +35,7 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@sophiegraceholmes](https://www.instagram.com/sophiegraceholmes/)
 - [@zoerae](https://www.instagram.com/zoerae/)
 - [@nicosheri](https://www.instagram.com/nicosheri/)
+- [@caitiejune_](https://www.instagram.com/caitiejune_/)
 - [@conagh_kat](https://www.instagram.com/conagh_kat/)
 - [@emilyannwillcox](https://www.instagram.com/emilyannwillcox/)
 
@@ -61,4 +63,5 @@ Scheduled live jobs stay disabled until the repository Actions variable `COLLECT
 python -m unittest discover -s tests -v
 python -m unittest test_collection_groups -v
 ```
+
 

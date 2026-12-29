@@ -17,6 +17,7 @@ COLLECTIONS = {
             "ekinsuofficial",
             "emilyannwillcox",
             "lialiagla",
+            "becstewart__",
         ],
     },
     "running": {
@@ -39,6 +40,7 @@ COLLECTIONS = {
             "sophiegraceholmes",
             "zoerae",
             "nicosheri",
+            "caitiejune_",
             "conagh_kat",
             "emilyannwillcox",
         ],
@@ -74,3 +76,4 @@ RATE_LIMIT_COOLDOWN_HOURS = 6
 
 # Only posts and reels (media_type 1 = photo, 2 = video/reel, 8 = carousel).
 MEDIA_TYPES = {1, 2, 8}
+
