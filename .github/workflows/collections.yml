@@ -25,9 +25,7 @@ on:
         description: Rebuild selected group's catalog
         default: false
   schedule:
-    - cron: '11 0,12 * * *'
-      timezone: America/Edmonton
-    - cron: '11 6,18 * * *'
+    - cron: '30 23 * * *'
       timezone: America/Edmonton
 
 permissions:
@@ -52,29 +50,6 @@ jobs:
         run: |
           python -m unittest discover -s tests -v
           python -m unittest test_collection_groups -v
-      - name: Select collection
-        id: selection
-        env:
-          EVENT: ${{ github.event_name }}
-          CRON: ${{ github.event.schedule }}
-          REQUESTED: ${{ inputs.collection }}
-        run: |
-          if [[ "$EVENT" == "workflow_dispatch" ]]; then
-            GROUP="$REQUESTED"
-          elif [[ "$CRON" == '11 0,12 * * *' ]]; then
-            GROUP=british
-          elif [[ "$CRON" == '11 6,18 * * *' ]]; then
-            GROUP=running
-          else
-            exit 1
-          fi
-          case "$GROUP" in
-            british) OTHER=running ;;
-            running) OTHER=british ;;
-            *) exit 1 ;;
-          esac
-          echo "group=$GROUP" >> "$GITHUB_OUTPUT"
-          echo "other=$OTHER" >> "$GITHUB_OUTPUT"
       - name: Restore both collection caches
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -82,7 +57,7 @@ jobs:
           key: two-collection-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: two-collection-cache-v1-
       - run: python -m pip install -r requirements.txt
-      - name: Sync selected collection
+      - name: Sync collections sequentially
         id: sync
         timeout-minutes: 135
         env:
@@ -90,8 +65,7 @@ jobs:
           IG_PASSWORD: ${{ secrets.IG_PASSWORD }}
           IG_SESSION: ${{ secrets.IG_SESSION }}
           IG_COOLDOWN_UNTIL: ${{ vars.IG_COOLDOWN_UNTIL }}
-          IG_COLLECTION_GROUP: ${{ steps.selection.outputs.group }}
-          OTHER_GROUP: ${{ steps.selection.outputs.other }}
+          REQUESTED: ${{ inputs.collection }}
           EVENT: ${{ github.event_name }}
           APPLY: ${{ inputs.apply }}
           LIMIT: ${{ inputs.limit }}
@@ -100,18 +74,40 @@ jobs:
         shell: bash
         run: |
           mkdir -p .cache
-          args=(--cache-file ".cache/$IG_COLLECTION_GROUP.json" --other-cache-file ".cache/$OTHER_GROUP.json" --max-scan-minutes 90)
-          [[ "$RESCAN" != true ]] || args+=(--rescan-collection)
-          [[ "$FULL_RESCAN" != true ]] || args+=(--full-rescan)
-          if [[ "$EVENT" == schedule || "$APPLY" == true ]]; then
-            args+=(--apply --limit "${LIMIT:-60}")
+          if [[ "$EVENT" == schedule ]]; then
+            groups=(british running)
+            batch=30
+            scan_minutes=30
           else
-            args+=(--dry-run)
+            case "$REQUESTED" in
+              british|running) groups=("$REQUESTED") ;;
+              *) exit 1 ;;
+            esac
+            batch="${LIMIT:-60}"
+            scan_minutes=90
           fi
-          python -u main.py "${args[@]}"
+          for group in "${groups[@]}"; do
+            case "$group" in
+              british) other=running ;;
+              running) other=british ;;
+              *) exit 1 ;;
+            esac
+            export IG_COLLECTION_GROUP="$group"
+            args=(--cache-file ".cache/$group.json" --other-cache-file ".cache/$other.json" --max-scan-minutes "$scan_minutes")
+            [[ "$RESCAN" != true ]] || args+=(--rescan-collection)
+            [[ "$FULL_RESCAN" != true ]] || args+=(--full-rescan)
+            if [[ "$EVENT" == schedule || "$APPLY" == true ]]; then
+              args+=(--apply --limit "$batch")
+            else
+              args+=(--dry-run)
+            fi
+            # Bash exits on a failed sync, including rate-limit/safety stops.
+            python -u main.py "${args[@]}"
+          done
       - name: Save both collection caches
         if: always() && steps.sync.outcome != 'skipped' && hashFiles('.cache/*.json') != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: .cache/
           key: two-collection-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
