@@ -11,6 +11,8 @@ COLLECTIONS = {
             "hannahtrenches",
             "marymccarths",
             "leahballlifts",
+            "lucyge0rgia",
+            "zoerae",
         ],
     },
     "running": {
@@ -31,6 +33,7 @@ COLLECTIONS = {
             "megsquats",
             "worth.fit",
             "sophiegraceholmes",
+            "zoerae",
         ],
     },
 }

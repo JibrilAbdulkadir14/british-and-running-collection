@@ -2,15 +2,17 @@
 
 Two independent Instagram saved-collection mappings, adapted from YouTubers Auto-Saver and WTJ collections. Both use the same account and secret names.
 
-## British (5 creators)
+## British (7 creators)
 
 - [@alexandrabrown__](https://www.instagram.com/alexandrabrown__/)
 - [@jwarnockk](https://www.instagram.com/jwarnockk/)
 - [@hannahtrenches](https://www.instagram.com/hannahtrenches/)
 - [@marymccarths](https://www.instagram.com/marymccarths/)
 - [@leahballlifts](https://www.instagram.com/leahballlifts/)
+- [@lucyge0rgia](https://www.instagram.com/lucyge0rgia/)
+- [@zoerae](https://www.instagram.com/zoerae/)
 
-## Running Influencers (14 creators)
+## Running Influencers (15 creators)
 
 - [@happywithmeg](https://www.instagram.com/happywithmeg/)
 - [@savannahsachdev](https://www.instagram.com/savannahsachdev/)
@@ -26,8 +28,9 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@megsquats](https://www.instagram.com/megsquats/)
 - [@worth.fit](https://www.instagram.com/worth.fit/)
 - [@sophiegraceholmes](https://www.instagram.com/sophiegraceholmes/)
+- [@zoerae](https://www.instagram.com/zoerae/)
 
-@leahballlifts is intentionally in both collections.
+@leahballlifts and @zoerae are intentionally in both collections.
 
 ## How it works
 
