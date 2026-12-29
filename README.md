@@ -12,7 +12,7 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@lucyge0rgia](https://www.instagram.com/lucyge0rgia/)
 - [@zoerae](https://www.instagram.com/zoerae/)
 
-## Running Influencers (15 creators)
+## Running Influencers (16 creators)
 
 - [@happywithmeg](https://www.instagram.com/happywithmeg/)
 - [@savannahsachdev](https://www.instagram.com/savannahsachdev/)
@@ -29,6 +29,7 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@worth.fit](https://www.instagram.com/worth.fit/)
 - [@sophiegraceholmes](https://www.instagram.com/sophiegraceholmes/)
 - [@zoerae](https://www.instagram.com/zoerae/)
+- [@nicosheri](https://www.instagram.com/nicosheri/)
 
 @leahballlifts and @zoerae are intentionally in both collections.
 

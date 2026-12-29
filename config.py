@@ -34,6 +34,7 @@ COLLECTIONS = {
             "worth.fit",
             "sophiegraceholmes",
             "zoerae",
+            "nicosheri",
         ],
     },
 }

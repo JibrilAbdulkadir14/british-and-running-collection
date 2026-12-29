@@ -9,7 +9,7 @@ class GroupMappingTests(unittest.TestCase):
     def test_groups_are_separate_and_expected_overlap(self):
         from config import COLLECTIONS
         self.assertEqual(COLLECTIONS["british"]["creators"], ["alexandrabrown__","jwarnockk","hannahtrenches","marymccarths","leahballlifts","lucyge0rgia","zoerae"])
-        self.assertEqual(COLLECTIONS["running"]["creators"], ["happywithmeg","savannahsachdev","lizzie.ramey","chelseatrevor","anyaculling","miglesiasx","hollyjobrooks","leahballlifts","dailydoseof.rose","amira_rajab","eatlizabeth","megsquats","worth.fit","sophiegraceholmes","zoerae"])
+        self.assertEqual(COLLECTIONS["running"]["creators"], ["happywithmeg","savannahsachdev","lizzie.ramey","chelseatrevor","anyaculling","miglesiasx","hollyjobrooks","leahballlifts","dailydoseof.rose","amira_rajab","eatlizabeth","megsquats","worth.fit","sophiegraceholmes","zoerae","nicosheri"])
         self.assertEqual(set(COLLECTIONS["british"]["creators"]) & set(COLLECTIONS["running"]["creators"]), {"leahballlifts", "zoerae"})
         self.assertNotEqual(COLLECTIONS["british"]["id_sha256"], COLLECTIONS["running"]["id_sha256"])
 
