@@ -8,9 +8,9 @@ import unittest
 class GroupMappingTests(unittest.TestCase):
     def test_groups_are_separate_and_expected_overlap(self):
         from config import COLLECTIONS
-        self.assertEqual(COLLECTIONS["british"]["creators"], ["alexandrabrown__","jwarnockk","hannahtrenches","marymccarths","leahballlifts","lucyge0rgia","zoerae"])
-        self.assertEqual(COLLECTIONS["running"]["creators"], ["happywithmeg","savannahsachdev","lizzie.ramey","chelseatrevor","anyaculling","miglesiasx","hollyjobrooks","leahballlifts","dailydoseof.rose","amira_rajab","eatlizabeth","megsquats","worth.fit","sophiegraceholmes","zoerae","nicosheri"])
-        self.assertEqual(set(COLLECTIONS["british"]["creators"]) & set(COLLECTIONS["running"]["creators"]), {"leahballlifts", "zoerae"})
+        self.assertEqual(COLLECTIONS["british"]["creators"], ["alexandrabrown__","jwarnockk","hannahtrenches","marymccarths","leahballlifts","lucyge0rgia","zoerae","conagh_kat","ekinsuofficial","emilyannwillcox"])
+        self.assertEqual(COLLECTIONS["running"]["creators"], ["happywithmeg","savannahsachdev","lizzie.ramey","chelseatrevor","anyaculling","miglesiasx","hollyjobrooks","leahballlifts","dailydoseof.rose","amira_rajab","eatlizabeth","megsquats","worth.fit","sophiegraceholmes","zoerae","nicosheri","conagh_kat","emilyannwillcox"])
+        self.assertEqual(set(COLLECTIONS["british"]["creators"]) & set(COLLECTIONS["running"]["creators"]), {"leahballlifts", "zoerae", "conagh_kat", "emilyannwillcox"})
         self.assertNotEqual(COLLECTIONS["british"]["id_sha256"], COLLECTIONS["running"]["id_sha256"])
 
     def test_group_selector(self):

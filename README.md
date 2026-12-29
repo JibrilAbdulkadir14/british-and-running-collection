@@ -2,7 +2,7 @@
 
 Two independent Instagram saved-collection mappings, adapted from YouTubers Auto-Saver and WTJ collections. Both use the same account and secret names.
 
-## British (7 creators)
+## British (10 creators)
 
 - [@alexandrabrown__](https://www.instagram.com/alexandrabrown__/)
 - [@jwarnockk](https://www.instagram.com/jwarnockk/)
@@ -11,8 +11,11 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@leahballlifts](https://www.instagram.com/leahballlifts/)
 - [@lucyge0rgia](https://www.instagram.com/lucyge0rgia/)
 - [@zoerae](https://www.instagram.com/zoerae/)
+- [@conagh_kat](https://www.instagram.com/conagh_kat/)
+- [@ekinsuofficial](https://www.instagram.com/ekinsuofficial/)
+- [@emilyannwillcox](https://www.instagram.com/emilyannwillcox/)
 
-## Running Influencers (16 creators)
+## Running Influencers (18 creators)
 
 - [@happywithmeg](https://www.instagram.com/happywithmeg/)
 - [@savannahsachdev](https://www.instagram.com/savannahsachdev/)
@@ -30,8 +33,10 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@sophiegraceholmes](https://www.instagram.com/sophiegraceholmes/)
 - [@zoerae](https://www.instagram.com/zoerae/)
 - [@nicosheri](https://www.instagram.com/nicosheri/)
+- [@conagh_kat](https://www.instagram.com/conagh_kat/)
+- [@emilyannwillcox](https://www.instagram.com/emilyannwillcox/)
 
-@leahballlifts and @zoerae are intentionally in both collections.
+@leahballlifts, @zoerae, @conagh_kat, and @emilyannwillcox are intentionally in both collections.
 
 ## How it works
 

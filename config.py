@@ -13,6 +13,9 @@ COLLECTIONS = {
             "leahballlifts",
             "lucyge0rgia",
             "zoerae",
+            "conagh_kat",
+            "ekinsuofficial",
+            "emilyannwillcox",
         ],
     },
     "running": {
@@ -35,6 +38,8 @@ COLLECTIONS = {
             "sophiegraceholmes",
             "zoerae",
             "nicosheri",
+            "conagh_kat",
+            "emilyannwillcox",
         ],
     },
 }
