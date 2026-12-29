@@ -45,6 +45,7 @@ COLLECTIONS = {
             "emilyannwillcox",
             "holland.scattergood",
             "mattchoi_6",
+            "lifewith.leila",
         ],
     },
 }
