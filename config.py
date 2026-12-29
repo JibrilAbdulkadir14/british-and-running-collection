@@ -16,6 +16,7 @@ COLLECTIONS = {
             "conagh_kat",
             "ekinsuofficial",
             "emilyannwillcox",
+            "lialiagla",
         ],
     },
     "running": {

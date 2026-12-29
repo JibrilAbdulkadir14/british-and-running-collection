@@ -2,7 +2,7 @@
 
 Two independent Instagram saved-collection mappings, adapted from YouTubers Auto-Saver and WTJ collections. Both use the same account and secret names.
 
-## British (10 creators)
+## British (11 creators)
 
 - [@alexandrabrown__](https://www.instagram.com/alexandrabrown__/)
 - [@jwarnockk](https://www.instagram.com/jwarnockk/)
@@ -14,6 +14,7 @@ Two independent Instagram saved-collection mappings, adapted from YouTubers Auto
 - [@conagh_kat](https://www.instagram.com/conagh_kat/)
 - [@ekinsuofficial](https://www.instagram.com/ekinsuofficial/)
 - [@emilyannwillcox](https://www.instagram.com/emilyannwillcox/)
+- [@lialiagla](https://www.instagram.com/lialiagla/)
 
 ## Running Influencers (18 creators)
 
