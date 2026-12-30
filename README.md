@@ -17,7 +17,7 @@ Two independent saved-collection mappings, aligned with YouTubers Auto-Saver and
 - @lialiagla
 - @becstewart__
 
-## Running Influencers (23 creators)
+## Running Influencers (32 creators)
 
 - @happywithmeg
 - @savannahsachdev
@@ -42,6 +42,15 @@ Two independent saved-collection mappings, aligned with YouTubers Auto-Saver and
 - @mattchoi_6
 - @lifewith.leila
 - @ashleycuello_
+- @hannahjanedearden
+- @fmhxm
+- @raahavy_
+- @owenpedz
+- @celinastephens0n
+- @christina.hardway
+- @sophiewaatt
+- @magdalenellison
+- @mashasthenics
 
 @leahballlifts, @zoerae, @conagh_kat, and @emilyannwillcox are intentionally in both collections.
 

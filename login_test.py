@@ -65,6 +65,12 @@ if os.environ.get("IGNORE_COOLDOWN", "").lower() != "true":
 cl = login()
 sync = CollectionSync(cl)
 for group_key, spec in COLLECTIONS.items():
-    sync.find_collection_meta(spec["name"], expected_sha256=spec["id_sha256"])
-    print(f"Verified '{spec['name']}' collection ({group_key}).")
+    meta = sync.find_collection_meta(
+        spec["name"],
+        expected_sha256=spec["id_sha256"],
+        expected_id=spec.get("id"),
+    )
+    count = meta.get("collection_media_count")
+    count_info = f", {count} item(s)" if isinstance(count, int) else ""
+    print(f"Verified '{spec['name']}' collection ({group_key}{count_info}).")
 print("Auth and both target collections verified.")

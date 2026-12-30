@@ -23,7 +23,9 @@ import urllib.request
 import uuid
 
 from config import (
+    COLLECTION_ID,
     COLLECTION_NAME,
+    COLLECTIONS,
     COOLDOWN_MARKER_STEP,
     CROSS_REPO_QUIET_MINUTES,
     EXPECTED_ACCOUNT_SHA256,
@@ -533,9 +535,14 @@ def login():
     return cl
 
 
-def find_collection_pk(cl, name: str, expected_sha256: Optional[str] = None) -> int:
+def find_collection_pk(
+    cl,
+    name: str,
+    expected_sha256: Optional[str] = None,
+    expected_id: Optional[str] = None,
+) -> int:
     reader = CollectionSync(cl)
-    meta = reader.find_collection_meta(name, expected_sha256=expected_sha256)
+    meta = reader.find_collection_meta(name, expected_sha256=expected_sha256, expected_id=expected_id)
     return int(meta["collection_id"])
 
 
@@ -642,21 +649,38 @@ class CollectionSync:
             owner_user = str(media["user"].get("username") or "")
         return Post(str(pk), dt, owner_user)
 
-    def find_collection_meta(self, name: str, expected_sha256: Optional[str] = None) -> dict:
+    def find_collection_meta(
+        self,
+        name: str,
+        expected_sha256: Optional[str] = None,
+        expected_id: Optional[str] = None,
+    ) -> dict:
         guard_hash = expected_sha256
         if guard_hash is None and name.casefold() == COLLECTION_NAME.casefold():
             guard_hash = EXPECTED_COLLECTION_SHA256
 
+        candidate_id = str(expected_id or "").strip()
+        if not candidate_id and guard_hash:
+            if guard_hash == EXPECTED_COLLECTION_SHA256 and COLLECTION_ID:
+                candidate_id = str(COLLECTION_ID).strip()
+            else:
+                for spec in COLLECTIONS.values():
+                    if spec.get("id_sha256") == guard_hash and spec.get("id"):
+                        candidate_id = str(spec["id"]).strip()
+                        break
+        if candidate_id and guard_hash:
+            if hashlib.sha256(candidate_id.encode("utf-8")).hexdigest() != guard_hash:
+                candidate_id = ""
+
         def _matches(item: object) -> bool:
             if not isinstance(item, dict):
                 return False
-            if str(item.get("collection_name", "")).casefold() != name.casefold():
+            raw_id = str(item.get("collection_id", "")).strip()
+            if not raw_id:
                 return False
             if guard_hash:
-                actual_hash = hashlib.sha256(str(item.get("collection_id", "")).encode("utf-8")).hexdigest()
-                if actual_hash != guard_hash:
-                    return False
-            return True
+                return hashlib.sha256(raw_id.encode("utf-8")).hexdigest() == guard_hash
+            return str(item.get("collection_name", "")).strip().casefold() == name.strip().casefold()
 
         def get_page(cursor):
             params = {
@@ -675,6 +699,31 @@ class CollectionSync:
             for item in page:
                 if _matches(item):
                     return item
+
+        if candidate_id and hasattr(self.client, "private_request"):
+            try:
+                data = self.request(
+                    f"feed/collection/{candidate_id}/",
+                    params={"include_igtv_preview": "false"},
+                )
+            except RateLimitStop:
+                raise
+            except SafetyStop:
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                returned_id = str(data.get("collection_id") or candidate_id).strip()
+                if returned_id == candidate_id:
+                    meta: dict = {
+                        "collection_id": candidate_id,
+                        "collection_name": str(data.get("collection_name") or name),
+                    }
+                    if isinstance(data.get("collection_media_count"), int):
+                        meta["collection_media_count"] = data["collection_media_count"]
+                    elif not data.get("more_available") and not (
+                        data.get("next_max_id") or data.get("max_id")
+                    ):
+                        meta["collection_media_count"] = len(data["items"])
+                    return meta
 
         def get_unfiltered_page(cursor):
             params = {"max_id": cursor} if cursor else {}

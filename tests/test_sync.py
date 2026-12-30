@@ -94,9 +94,39 @@ class BritishSyncTests(unittest.TestCase):
         with patch("ig_client.EXPECTED_COLLECTION_SHA256", expected):
             with patch.object(sync, "pages", return_value=[([wrong, correct], None)]):
                 self.assertEqual(sync.find_collection_meta("British"), correct)
+            emoji_titled = {"collection_name": "British 🇬🇧", "collection_id": "222"}
+            with patch.object(sync, "pages", return_value=[([wrong, emoji_titled], None)]):
+                self.assertEqual(sync.find_collection_meta("British"), emoji_titled)
             with patch.object(sync, "pages", return_value=[([wrong], None)]):
                 with self.assertRaises(SafetyStop):
                     sync.find_collection_meta("British")
+
+    def test_collection_meta_falls_back_to_direct_collection_feed_when_unlisted(self):
+        import hashlib
+
+        class DirectCollectionAPI:
+            def private_request(self, endpoint, params=None, data=None):
+                if endpoint == "collections/list/":
+                    return {"status": "ok", "items": [], "more_available": False}
+                if endpoint == "feed/collection/18085881679870029/":
+                    return {
+                        "status": "ok",
+                        "collection_id": "18085881679870029",
+                        "collection_name": "British",
+                        "items": [],
+                        "more_available": False,
+                    }
+                raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+        sync = CollectionSync(DirectCollectionAPI(), sleep_fn=lambda _s: None)
+        expected_hash = hashlib.sha256(b"18085881679870029").hexdigest()
+        meta = sync.find_collection_meta(
+            "British",
+            expected_sha256=expected_hash,
+            expected_id="18085881679870029",
+        )
+        self.assertEqual(meta["collection_id"], "18085881679870029")
+        self.assertEqual(meta["collection_media_count"], 0)
 
     def test_plans_oldest_missing_first_and_deduplicates_collection_and_collabs(self):
         creator_posts = {u: [] for u in CREATORS}
