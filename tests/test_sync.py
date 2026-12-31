@@ -642,6 +642,131 @@ class BritishSyncTests(unittest.TestCase):
         self.assertEqual(safe_exception(RuntimeError("sessionid=secret123")), "RuntimeError")
         self.assertEqual(MAX_SAVES_PER_RUN, 60)
 
+    def test_large_32_creator_group_rotates_within_45_page_budget_and_saves(self):
+        from config import COLLECTIONS
+
+        running_creators = COLLECTIONS["running"]["creators"]
+        self.assertEqual(len(running_creators), 32)
+        calls = []
+
+        class LargeGroupAPI:
+            rank_token = None
+
+            def media_save(self, _pk, collection_pk=None):
+                return True
+
+            def private_request(self, endpoint, params=None, data=None):
+                calls.append(endpoint)
+                if endpoint == "collections/list/":
+                    return {
+                        "status": "ok",
+                        "items": [{"collection_id": "1564346332202008", "collection_name": "Running Influencers", "collection_media_count": 0}],
+                        "more_available": False,
+                    }
+                if endpoint.startswith("feed/collection/"):
+                    return {"status": "ok", "items": [], "more_available": False}
+                if endpoint.startswith("users/"):
+                    uname = endpoint.split("/")[1]
+                    uid = str(1000 + running_creators.index(uname))
+                    return {"status": "ok", "user": {"pk": uid}}
+                if endpoint.startswith("feed/user/"):
+                    uid = int(endpoint.split("/")[2])
+                    idx = uid - 1000
+                    return {
+                        "status": "ok",
+                        "items": [{"pk": str(5000 + idx), "media_type": 1, "taken_at": int(dt(idx + 1).timestamp())}],
+                        "next_max_id": None,
+                        "more_available": False,
+                    }
+                if endpoint == "clips/user/":
+                    idx = int(data["target_user_id"]) - 1000
+                    return {
+                        "status": "ok",
+                        "items": [{"media": {"pk": str(6000 + idx), "media_type": 2, "taken_at": int(dt(idx + 1).timestamp())}}],
+                        "paging_info": {"max_id": None, "more_available": False},
+                    }
+                raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = str(Path(tmp) / "running.json")
+            c = SyncCache(cache_path)
+            stale_iso = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
+            for idx, uname in enumerate(running_creators):
+                entry = c.creator_entry(uname)
+                entry["user_id"] = str(1000 + idx)
+                entry["posts"] = {str(5000 + idx): dt(idx + 1).isoformat()}
+                entry["feed_complete"] = True
+                entry["reels_complete"] = True
+                entry["last_checked_at"] = stale_iso
+            c.save()
+
+            api = LargeGroupAPI()
+            with (
+                patch("main.CREATORS", running_creators),
+                patch("main.COLLECTION_NAME", "Running Influencers"),
+                patch("ig_client.COLLECTION_NAME", "Running Influencers"),
+                patch("ig_client.EXPECTED_COLLECTION_SHA256", COLLECTIONS["running"]["id_sha256"]),
+                patch("main.login", return_value=api),
+                patch("ig_client.time.sleep", lambda _s: None),
+            ):
+                # Run 1 refreshes 19 stale creators within the 45-page scheduled budget and checkpoints
+                run(["--apply", "--limit", "5", "--cache-file", cache_path, "--max-scan-pages", "45", "--ignore-cooldown"])
+                calls.clear()
+                # Run 2 skips those 19 fresh creators, refreshes the remaining 13, and saves 5 posts
+                run(["--apply", "--limit", "5", "--cache-file", cache_path, "--max-scan-pages", "45", "--ignore-cooldown"])
+
+            saved = SyncCache(cache_path)
+            self.assertEqual(len(saved.data["collection"]["items"]), 5)
+            self.assertFalse(saved.is_caught_up())
+            self.assertLessEqual(sum(1 for e in calls if e.startswith("feed/user/")), 13)
+
+    def test_auto_phased_schedule_and_british_handoff_to_running(self):
+        from schedule_plan import CALGARY_TZ, evaluate_british_running_slot
+
+        jan = datetime(2027, 1, 15, 12, 0, tzinfo=CALGARY_TZ).astimezone(timezone.utc)
+        self.assertFalse(evaluate_british_running_slot("11 7 * * *", now_utc=jan)["active"])
+        self.assertFalse(evaluate_british_running_slot("11 15 * * *", now_utc=jan)["active"])
+        res_jan = evaluate_british_running_slot("11 23 * * *", now_utc=jan)
+        self.assertTrue(res_jan["active"])
+        self.assertEqual(res_jan["groups"], ["british", "running"])
+        self.assertEqual(res_jan["batch"], 30)
+
+        mar10 = datetime(2027, 3, 10, 12, 0, tzinfo=CALGARY_TZ).astimezone(timezone.utc)
+        self.assertEqual(evaluate_british_running_slot("11 7 * * *", now_utc=mar10)["groups"], ["british"])
+        self.assertEqual(evaluate_british_running_slot("11 15 * * *", now_utc=mar10)["groups"], ["running"])
+        self.assertEqual(evaluate_british_running_slot("11 23 * * *", now_utc=mar10)["batch"], 25)
+
+        # Once British catches up (~Mar 21), all 3 slots focus on Running (40, then 45 on Jun 21)
+        apr1 = datetime(2027, 4, 1, 12, 0, tzinfo=CALGARY_TZ).astimezone(timezone.utc)
+        self.assertEqual(
+            evaluate_british_running_slot("11 23 * * *", now_utc=apr1, british_caught_up=True)["groups"],
+            ["running"],
+        )
+        self.assertEqual(
+            evaluate_british_running_slot("11 23 * * *", now_utc=apr1, british_caught_up=True)["batch"],
+            40,
+        )
+        jun25 = datetime(2027, 6, 25, 12, 0, tzinfo=CALGARY_TZ).astimezone(timezone.utc)
+        self.assertEqual(
+            evaluate_british_running_slot("11 15 * * *", now_utc=jun25, british_caught_up=True)["batch"],
+            45,
+        )
+
+        # Once both catch up, only 07:11 on odd ordinal days runs
+        maint_runs = 0
+        for offset in range(4):
+            d_utc = datetime(2027, 7, 1 + offset, 7, 15, tzinfo=CALGARY_TZ).astimezone(timezone.utc)
+            self.assertFalse(
+                evaluate_british_running_slot(
+                    "11 15 * * *", now_utc=d_utc, british_caught_up=True, running_caught_up=True
+                )["active"]
+            )
+            if evaluate_british_running_slot(
+                "11 7 * * *", now_utc=d_utc, british_caught_up=True, running_caught_up=True
+            )["active"]:
+                maint_runs += 1
+        self.assertEqual(maint_runs, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

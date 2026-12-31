@@ -247,16 +247,23 @@ def run(argv=None):
         reported_count = meta.get("collection_media_count")
 
         if cache is not None:
-            ordered_creators = sorted(
-                CREATORS,
-                key=lambda u: bool(
-                    cache.creator_entry(u).get("feed_complete")
-                    and cache.creator_entry(u).get("reels_complete")
-                ),
-            )
+            min_utc = datetime.min.replace(tzinfo=timezone.utc)
+
+            def _creator_sort_key(u: str):
+                entry = cache.creator_entry(u)
+                complete = bool(entry.get("feed_complete") and entry.get("reels_complete"))
+                checked_at = parse_utc_timestamp(entry.get("last_checked_at")) or min_utc
+                return (complete, checked_at)
+
+            ordered_creators = sorted(CREATORS, key=_creator_sort_key)
         else:
             ordered_creators = list(CREATORS)
-        creator_posts = {username: sync.user_posts_and_reels(username) for username in ordered_creators}
+        if max_pages is not None and max_pages >= 20:
+            sync.max_scan_pages = max_pages - 6
+        try:
+            creator_posts = {username: sync.user_posts_and_reels(username) for username in ordered_creators}
+        finally:
+            sync.max_scan_pages = max_pages
         if (time.monotonic() - meta_fetched_at) >= 60.0:
             meta = sync.find_collection_meta(COLLECTION_NAME)
             reported_count = meta.get("collection_media_count")
@@ -282,6 +289,8 @@ def run(argv=None):
             return
 
         if not pending:
+            if cache is not None:
+                cache.set_caught_up(True)
             print("Already up to date: no missing posts to add.", flush=True)
             return
 
@@ -291,6 +300,8 @@ def run(argv=None):
             lambda post: sync.save_to_collection(collection_id, post),
             args.limit,
         )
+        if cache is not None:
+            cache.set_caught_up((len(pending) - added) == 0)
         print(
             f"Done: added {added} oldest missing post(s) to '{COLLECTION_NAME}', "
             f"{len(pending) - added} remaining.",

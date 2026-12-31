@@ -33,9 +33,16 @@ on:
         description: Ignore active IG_COOLDOWN_UNTIL or shared 429 cooldown
         default: false
   schedule:
-    # Daily at 11:30 PM Calgary time (America/Edmonton), staggered clear of
-    # youtubers-auto-saver (3:11 AM / 3:11 PM) and wtj-collections (7:11 AM / 7:11 PM).
-    - cron: '30 23 * * *'
+    # Auto-phased Calgary (America/Edmonton) schedule coordinated with sibling repos:
+    # - Before 2027-03-01: 23:11 daily (British + Running at limit 30)
+    # - From 2027-03-01: 07:11, 15:11, 23:11 daily; once British catches up (~Mar 21),
+    #   all 3 slots focus on Running (limit 40, then 45 from 2027-06-21 if needed)
+    # - Once both groups catch up: maintenance check every 2 days at 07:11
+    - cron: '11 7 * * *'
+      timezone: America/Edmonton
+    - cron: '11 15 * * *'
+      timezone: America/Edmonton
+    - cron: '11 23 * * *'
       timezone: America/Edmonton
 
 permissions:
@@ -85,9 +92,19 @@ jobs:
           rm -f .cache/rate_limit_cooldown.txt
           HASH="$(sha256sum .cache/*.json 2>/dev/null | sha256sum | awk '{print $1}' || true)"
           echo "CACHE_BEFORE_HASH=$HASH" >> "$GITHUB_ENV"
-      - run: python -m pip install -r requirements.txt
+      - name: Evaluate auto-phased schedule slot
+        id: phase
+        if: github.event_name == 'schedule'
+        env:
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+        shell: bash
+        run: |
+          python schedule_plan.py --cron "$SCHEDULE_CRON" --british-cache .cache/british.json --running-cache .cache/running.json --github-output "$GITHUB_OUTPUT"
+      - if: github.event_name != 'schedule' || steps.phase.outputs.slot_active == 'true'
+        run: python -m pip install -r requirements.txt
       - name: Sync collections sequentially
         id: sync
+        if: github.event_name != 'schedule' || steps.phase.outputs.slot_active == 'true'
         timeout-minutes: 100
         env:
           IG_USERNAME: ${{ secrets.IG_USERNAME }}
@@ -98,6 +115,9 @@ jobs:
           GH_COOLDOWN_TOKEN: ${{ secrets.GH_COOLDOWN_TOKEN }}
           REQUESTED: ${{ inputs.collection }}
           EVENT: ${{ github.event_name }}
+          SLOT_GROUPS: ${{ steps.phase.outputs.slot_groups }}
+          SLOT_BATCH: ${{ steps.phase.outputs.slot_batch }}
+          SLOT_SCAN_PAGES: ${{ steps.phase.outputs.slot_scan_pages }}
           APPLY: ${{ inputs.apply }}
           LIMIT: ${{ inputs.limit }}
           RESCAN: ${{ inputs.rescan_collection }}
@@ -108,24 +128,24 @@ jobs:
           mkdir -p .cache
           rm -f .cache/rate_limit_cooldown.txt /tmp/run_output.log
           if [[ "$EVENT" == schedule ]]; then
-            groups=(british running)
-            batch=30
-            scan_pages=35
-            scan_minutes=25
+            read -r -a groups <<< "${SLOT_GROUPS:-british running}"
+            batch="${SLOT_BATCH:-35}"
+            scan_pages="${SLOT_SCAN_PAGES:-45}"
+            scan_minutes=35
           else
             case "$REQUESTED" in
               british|running) groups=("$REQUESTED") ;;
               *) exit 1 ;;
             esac
             batch="${LIMIT:-30}"
-            scan_pages=65
-            scan_minutes=45
+            scan_pages=80
+            scan_minutes=60
           fi
 
           idx=0
           for group in "${groups[@]}"; do
             if (( idx > 0 )); then
-              sleep 60
+              sleep 180
             fi
             idx=$((idx + 1))
             case "$group" in
@@ -184,8 +204,14 @@ jobs:
       - name: Write step summary and detect cache updates
         id: check_cache
         if: always()
+        env:
+          PHASE_REASON: ${{ steps.phase.outputs.slot_reason }}
         shell: bash
         run: |
+          if [[ -n "${PHASE_REASON:-}" && -n "${GITHUB_STEP_SUMMARY:-}" && ! -f /tmp/run_output.log ]]; then
+            echo "### British and Running Schedule Gate" >> "$GITHUB_STEP_SUMMARY"
+            echo "${PHASE_REASON}" >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ -f /tmp/run_output.log && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             {
               echo "### British and Running Collection Sync Summary"

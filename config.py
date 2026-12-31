@@ -79,7 +79,11 @@ DEFAULT_SCHEDULED_LIMIT = 30
 
 # Proactive page-request cap per run so initial backfills checkpoint cleanly
 # instead of triggering HTTP 429 rate limits (0 = unlimited when explicitly passed).
-DEFAULT_MAX_SCAN_PAGES = 65
+DEFAULT_MAX_SCAN_PAGES = 80
+
+# Hours an already-completed creator catalog stays fresh under bounded scan budgets
+# before requiring another 1-page feed + Reels incremental check.
+INCREMENTAL_SKIP_HOURS = 36
 
 # Consecutive already-cataloged items required (after the top 3 pinned-eligible
 # grid slots) to stop incremental page-1 creator scans safely.

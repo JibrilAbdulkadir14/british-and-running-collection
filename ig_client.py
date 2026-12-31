@@ -31,6 +31,7 @@ from config import (
     EXPECTED_ACCOUNT_SHA256,
     EXPECTED_COLLECTION_SHA256,
     INCREMENTAL_KNOWN_STREAK,
+    INCREMENTAL_SKIP_HOURS,
     MEDIA_TYPES,
     RATE_LIMIT_COOLDOWN_HOURS,
     SIBLING_REPOS,
@@ -266,6 +267,7 @@ class SyncCache:
             "version": 1,
             "account_sha256": EXPECTED_ACCOUNT_SHA256,
             "cooldown_until": None,
+            "caught_up": False,
             "unsaveable": [],
             "creators": {},
             "collection": {
@@ -301,6 +303,8 @@ class SyncCache:
                 self.data["collection"].update(loaded_col)
         if isinstance(loaded.get("cooldown_until"), str):
             self.data["cooldown_until"] = loaded["cooldown_until"]
+        if isinstance(loaded.get("caught_up"), bool):
+            self.data["caught_up"] = loaded["caught_up"]
         if isinstance(loaded.get("unsaveable"), list):
             self.data["unsaveable"] = [str(x) for x in loaded["unsaveable"] if str(x).isdigit()]
 
@@ -321,6 +325,7 @@ class SyncCache:
                 "feed_cursor": "",
                 "reels_complete": False,
                 "reels_cursor": "",
+                "last_checked_at": None,
             }
             creators[username] = entry
         entry.setdefault("user_id", None)
@@ -330,9 +335,39 @@ class SyncCache:
         entry.setdefault("feed_cursor", "")
         entry.setdefault("reels_complete", False)
         entry.setdefault("reels_cursor", "")
+        entry.setdefault("last_checked_at", None)
         return entry
 
+    def creator_is_fresh(
+        self,
+        username: str,
+        max_age_hours: float = INCREMENTAL_SKIP_HOURS,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        entry = self.data.get("creators", {}).get(username)
+        if not isinstance(entry, dict):
+            return False
+        if not (entry.get("feed_complete") and entry.get("reels_complete")):
+            return False
+        if not entry.get("posts"):
+            return False
+        checked_at = parse_utc_timestamp(entry.get("last_checked_at"))
+        if checked_at is None:
+            return False
+        current = now or datetime.now(timezone.utc)
+        return (current - checked_at) < timedelta(hours=max_age_hours)
+
+    def is_caught_up(self) -> bool:
+        return bool(self.data.get("caught_up"))
+
+    def set_caught_up(self, value: bool) -> None:
+        flag = bool(value)
+        if self.data.get("caught_up") != flag:
+            self.data["caught_up"] = flag
+            self.save()
+
     def reset_collection(self) -> None:
+        self.data["caught_up"] = False
         self.data["collection"] = {
             "schema_version": COLLECTION_CACHE_SCHEMA_VERSION,
             "collection_id": None,
@@ -554,13 +589,13 @@ class CollectionSync:
     def __init__(
         self,
         client,
-        sleep_fn=time.sleep,
+        sleep_fn=None,
         cache: Optional[SyncCache] = None,
         max_scan_pages: Optional[int] = None,
         max_scan_seconds: Optional[float] = None,
     ):
         self.client = client
-        self.sleep = sleep_fn
+        self.sleep = time.sleep if sleep_fn is None else sleep_fn
         self.cache = cache
         self.max_scan_pages = max_scan_pages
         self.max_scan_seconds = max_scan_seconds
@@ -949,6 +984,26 @@ class CollectionSync:
         posts_map[post.pk] = iso
 
     def user_posts_and_reels(self, username: str) -> list[Post]:
+        if (
+            self.cache is not None
+            and (self.max_scan_pages is not None or self.max_scan_seconds is not None)
+            and self.cache.creator_is_fresh(username)
+        ):
+            entry = self.cache.creator_entry(username)
+            cached_result = []
+            for pk, iso in entry["posts"].items():
+                dt = parse_utc_timestamp(iso)
+                if dt is None:
+                    raise SafetyStop(f"Cached timestamp for @{username} post {pk} is invalid.")
+                cached_result.append(Post(pk, dt, username))
+            if cached_result:
+                print(
+                    f"Cached @{username} (checked within {INCREMENTAL_SKIP_HOURS}h): "
+                    f"{len(cached_result)} total cataloged.",
+                    flush=True,
+                )
+                return cached_result
+
         user_id = self.resolve_user_id(username)
 
         def feed(cursor):
@@ -1072,6 +1127,10 @@ class CollectionSync:
                     and all(p.pk in known_before_run for p in unpinned_tail[-INCREMENTAL_KNOWN_STREAK:])
                 ):
                     break
+
+        if entry.get("feed_complete") and entry.get("reels_complete"):
+            entry["last_checked_at"] = datetime.now(timezone.utc).isoformat()
+            self.cache.save()
 
         result = []
         for pk, iso in posts_map.items():
